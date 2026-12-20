@@ -41,7 +41,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
+      - run: uv lock --check
       - run: uv build
+      - name: Smoke test the wheel with freshly resolved dependencies
+        run: >-
+          uv run --isolated --no-project -p 3.14 --with dist/*.whl
+          python -c "import telegram_acp_bot, telegram_acp_bot.mcp.server"
       - uses: pypa/gh-action-pypi-publish@release/v1
         if: github.event_name == 'release'
 

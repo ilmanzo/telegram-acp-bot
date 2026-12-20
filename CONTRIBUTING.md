@@ -31,6 +31,13 @@ You now have the dependencies installed.
 
 You can run the application with `uv run acp-bot [ARGS...]`.
 
+## Dependencies
+
+`uv.lock` is committed and CI runs with `--locked`: if you change dependencies in `pyproject.toml`, run `uv lock` and commit the updated lockfile.
+
+CI also tests the package against the lowest (`--resolution lowest-direct`) and the newest dependency versions allowed by `pyproject.toml`.
+Keep lower bounds honest and add an upper bound when a new major version breaks the code.
+
 ## Development
 
 As usual:
