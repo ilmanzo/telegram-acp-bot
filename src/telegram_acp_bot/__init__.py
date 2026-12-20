@@ -464,7 +464,7 @@ def main(args: list[str] | None = None) -> int:
     Sub-commands are registered via argparse subparsers and advertised in
     `--help`.
     """
-    load_dotenv(override=False)
+    load_dotenv(Path.cwd() / ".env", override=False)
     parser = get_parser()
     argv = list(args) if args is not None else sys.argv[1:]
 

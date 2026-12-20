@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import os
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 from telegram import (
@@ -165,13 +166,13 @@ def _execute_register_commands(opts: argparse.Namespace) -> int:
 def register_commands_main(args: list[str] | None = None) -> int:
     """Run the `register-commands` sub-command standalone.
 
-    Loads `.env`, parses *args* with `{py:func}`get_register_commands_parser``,
-    and delegates to `{py:func}`_execute_register_commands``.
+    Loads `./.env` from the current working directory, parses *args* with
+    `{py:func}`get_register_commands_parser``, and delegates to `{py:func}`_execute_register_commands``.
 
     Returns:
         0 on success, 1 on API error.
     """
-    load_dotenv(override=False)
+    load_dotenv(Path.cwd() / ".env", override=False)
     parser = get_register_commands_parser()
     opts = parser.parse_args(args=args)
     return _execute_register_commands(opts)

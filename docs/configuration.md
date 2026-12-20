@@ -62,6 +62,12 @@ The config file is validated at startup. Invalid values (wrong types, unknown en
 
 Environment variables override any matching config file value. They are the recommended way to pass secrets like the bot token in container or CI environments.
 
+### `.env` file
+
+On startup the bot (and the standalone `register-commands` entrypoint) also reads a `.env` file from the **current working directory** and exports its entries as environment variables. Only `./.env` is read: parent directories are not searched, and the location of the installed package is irrelevant, so this works the same for `pip`, `uvx` and source checkouts. A missing file is ignored.
+
+`.env` entries sit in the environment layer, below real environment variables: a variable already set in the process is never overridden by `.env`.
+
 ```{glossary}
 TELEGRAM_BOT_TOKEN
   Telegram bot token (from BotFather). Required unless set via config file or `--telegram-token`.

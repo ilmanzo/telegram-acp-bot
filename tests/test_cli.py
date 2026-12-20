@@ -38,11 +38,11 @@ def isolate_token_sources(monkeypatch: pytest.MonkeyPatch, mocker):
 
 
 def test_main_loads_dotenv(isolate_token_sources, mocker):
-    """CLI loads .env before parsing arguments."""
+    """CLI loads ./.env from the current directory before parsing arguments."""
     mocker.patch("telegram_acp_bot.run_polling", return_value=0)
     assert isolate_token_sources is not None
     assert main(["--telegram-token", "TOKEN", "--agent-command", "agent"]) == 0
-    isolate_token_sources.assert_called_once_with(override=False)
+    isolate_token_sources.assert_called_once_with(Path.cwd() / ".env", override=False)
 
 
 def test_main_requires_token():
