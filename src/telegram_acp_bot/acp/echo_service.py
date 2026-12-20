@@ -13,6 +13,7 @@ from telegram_acp_bot.acp.models import (
     PromptFile,
     PromptImage,
     ResumableSession,
+    SessionStatus,
 )
 from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.core.session_registry import SessionRegistry
@@ -103,6 +104,19 @@ class EchoAgentService:
 
     async def clear(self, *, key: ConversationKey) -> bool:
         return await self.stop(key=key)
+
+    def get_session_status(self, *, key: ConversationKey) -> SessionStatus | None:
+        session = self._registry.get(key)
+        if session is None:
+            return None
+        return SessionStatus(
+            session_id=session.session_id,
+            workspace=session.workspace,
+            permission_mode=self._session_permission_mode.get(key, "deny"),
+            prompt_running=False,
+            pending_permission_requests=0,
+            prompt_timeout_seconds=None,
+        )
 
     def get_permission_policy(self, *, key: ConversationKey) -> PermissionPolicy | None:
         if self._registry.get(key) is None:

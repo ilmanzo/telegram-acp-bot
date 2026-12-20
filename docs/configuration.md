@@ -45,6 +45,7 @@ The file must be a JSON object. All keys are optional. Missing keys fall back to
     "permission_event_output": "stdout",
     "stdio_limit": 8388608,
     "connect_timeout": 30,
+    "prompt_timeout": 900,
     "max_scheduled_tasks_per_chat": 20,
     "log_format": "text",
     "log_level": "INFO",
@@ -122,6 +123,14 @@ ACP_CONNECT_TIMEOUT
   Timeout in seconds for ACP initialize/new_session handshake.
   Must be a positive, finite number (default `30`); `0`, negative values, `nan`, `inf` or non-numeric text are rejected at startup with an error naming the variable.
 
+ACP_PROMPT_TIMEOUT
+  Optional inactivity timeout in seconds for a running prompt. Default: unset, which means **off** (a hung agent then holds its conversation until `/cancel` or `/stop`).
+  When the agent shows no sign of life for this long, the bot sends ACP `session/cancel`. An agent that honours it ends the prompt and the session stays usable.
+  An agent that is still stuck 10 seconds later is considered hung: its process group is stopped and the session is closed, so the user must run `/new` or `/resume`. Either way the user gets a message in the conversation, and a prompt queued behind the stuck one runs next.
+  "Activity" is any ACP `session/update` (message chunk, tool call, plan, ...). The clock restarts on each of them, so an agent that streams for an hour is never cut off. It does not run while a permission request waits for the user's answer, and restarts when the answer arrives.
+  A long silent step, such as one build or test run that reports nothing for ten minutes, does look idle: pick a value above the longest silence you expect (for example `900`).
+  Must be a positive, finite number; `0`, negative values, `nan`, `inf` or non-numeric text are rejected at startup with an error naming the variable.
+
 ACP_WORKSPACE_ROOTS
   Directories under which every workspace must live, separated by the OS path separator (`:` on Linux and macOS).
   Applies to `/new`, `/resume`, `/restart N [workspace]`, to sessions listed for resuming, and to the files the MCP attachment tool may read.
@@ -189,6 +198,7 @@ Key flags that map to config file or environment variable equivalents:
 | `--permission-event-output` | `ACP_PERMISSION_EVENT_OUTPUT` | `acp.permission_event_output` |
 | `--acp-stdio-limit` | `ACP_STDIO_LIMIT` | `acp.stdio_limit` |
 | `--acp-connect-timeout` | `ACP_CONNECT_TIMEOUT` | `acp.connect_timeout` |
+| `--acp-prompt-timeout` | `ACP_PROMPT_TIMEOUT` | `acp.prompt_timeout` |
 | `--log-format` | `ACP_LOG_FORMAT` | `acp.log_format` |
 | `--activity-mode` / `-m` | `ACP_ACTIVITY_MODE` | `acp.activity_mode` |
 | `--scheduled-tasks-db` | `ACP_SCHEDULED_TASKS_DB` | `acp.scheduled_tasks_db` |

@@ -39,12 +39,14 @@ from telegram_acp_bot.acp.models import (
     ActivityMode,
     AgentActivityBlock,
     AgentOutputLimitExceededError,
+    AgentPromptTimeoutError,
     AgentReply,
     PermissionDecisionAction,
     PermissionRequest,
     PromptFile,
     PromptImage,
     ResumableSession,
+    SessionStatus,
 )
 from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.logging_context import bind_log_context, log_text_preview
@@ -154,6 +156,7 @@ class TelegramBridge:
         app.add_handler(CommandHandler("scheduled", self.scheduled))
         app.add_handler(CommandHandler("mode", self.mode))
         app.add_handler(CommandHandler("session", self.session))
+        app.add_handler(CommandHandler("status", self.status))
         app.add_handler(CommandHandler("cancel", self.cancel))
         app.add_handler(CommandHandler("stop", self.stop))
         app.add_handler(CommandHandler("clear", self.clear))
@@ -189,7 +192,7 @@ class TelegramBridge:
             update,
             "Commands: /new [workspace], /resume [N|workspace], /schedule <time> <prompt>, /scheduled, "
             "/mode [normal|compact|verbose], "
-            "/session, /cancel, /stop, /clear, /restart [N [workspace]], /help",
+            "/session, /status, /cancel, /stop, /clear, /restart [N [workspace]], /help",
         )
 
     async def mode(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -285,6 +288,81 @@ class TelegramBridge:
             return
 
         await self._reply(update, f"Active session workspace: `{workspace}`")
+
+    async def status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        del context
+        if not await self._require_access(update):
+            return
+
+        key = self._key(update)
+        session_status = self._agent_service.get_session_status(key=key)
+        if session_status is None:
+            await self._reply(update, "No active session. Use /new first.")
+            return
+
+        scheduled_count = await self._count_scheduled_tasks(key=key)
+        queued = 1 if key in self._prompt_queue.pending_by_key else 0
+        await self._reply(
+            update,
+            self._format_status_text(status=session_status, queued=queued, scheduled_count=scheduled_count),
+        )
+
+    async def _count_scheduled_tasks(self, *, key: ConversationKey) -> int | None:
+        if self._scheduled_task_store is None:
+            return None
+        return await asyncio.to_thread(
+            self._scheduled_task_store.count_tasks_for_chat,
+            chat_id=key.chat_id,
+            message_thread_id=key.thread_id,
+        )
+
+    @staticmethod
+    def _format_status_text(*, status: SessionStatus, queued: int, scheduled_count: int | None) -> str:
+        agent = "n/a" if status.agent_program is None else f"`{status.agent_program}`"
+        if status.agent_pid is not None:
+            agent = f"{agent} (PID {status.agent_pid})"
+        timeout = (
+            "off"
+            if status.prompt_timeout_seconds is None
+            else f"{status.prompt_timeout_seconds:g}s without agent activity"
+        )
+        lines = [
+            f"Session: `{status.session_id}`",
+            f"Workspace: `{status.workspace}`",
+            f"Agent: {agent}",
+            f"Uptime: {TelegramBridge._format_duration(status.uptime_seconds)}",
+            f"Memory (RSS): {TelegramBridge._format_bytes(status.rss_bytes)}",
+            f"Prompt: {'running' if status.prompt_running else 'idle'}",
+            f"Queued prompts: {queued}/1",
+            f"Scheduled tasks: {'n/a' if scheduled_count is None else scheduled_count}",
+            f"Prompt timeout: {timeout}",
+            f"Permission mode: `{status.permission_mode}`",
+        ]
+        if status.pending_permission_requests:
+            lines.append(f"Pending permission requests: {status.pending_permission_requests}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_duration(seconds: float | None) -> str:
+        if seconds is None:
+            return "n/a"
+        total = int(seconds)
+        days, rest = divmod(total, 86_400)
+        hours, rest = divmod(rest, 3_600)
+        minutes, secs = divmod(rest, 60)
+        parts = [f"{days}d"] if days else []
+        if days or hours:
+            parts.append(f"{hours}h")
+        if days or hours or minutes:
+            parts.append(f"{minutes}m")
+        parts.append(f"{secs}s")
+        return " ".join(parts)
+
+    @staticmethod
+    def _format_bytes(size: int | None) -> str:
+        if size is None:
+            return "n/a"
+        return f"{size / (1024 * 1024):.1f} MiB"
 
     async def scheduled(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
@@ -1223,6 +1301,9 @@ class TelegramBridge:
                 "Agent output exceeded ACP stdio limit. Restart with a higher `--acp-stdio-limit` "
                 "(or `ACP_STDIO_LIMIT`).",
             )
+            return None
+        except AgentPromptTimeoutError as exc:
+            await self._reply(update, str(exc))
             return None
         except RequestError as exc:
             logger.exception("Agent prompt failed")

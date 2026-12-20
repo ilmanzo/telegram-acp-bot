@@ -79,6 +79,26 @@ class PermissionPolicy:
 
 
 @dataclass(slots=True, frozen=True)
+class SessionStatus:
+    """Read-only runtime snapshot of one conversation's live agent session.
+
+    `agent_pid`, `uptime_seconds` and `rss_bytes` are `None` when the backend has no agent process or the
+    platform cannot report them. `agent_program` is the basename of the agent executable only, never its arguments.
+    """
+
+    session_id: str
+    workspace: Path
+    permission_mode: PermissionMode
+    prompt_running: bool
+    pending_permission_requests: int
+    prompt_timeout_seconds: float | None
+    agent_program: str | None = None
+    agent_pid: int | None = None
+    uptime_seconds: float | None = None
+    rss_bytes: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
 class PermissionRequest:
     """A runtime permission request awaiting user confirmation."""
 
@@ -101,3 +121,21 @@ class ResumableSession:
 
 class AgentOutputLimitExceededError(RuntimeError):
     """Raised when the agent emits a stdio line larger than the configured reader limit."""
+
+
+class AgentPromptTimeoutError(RuntimeError):
+    """Raised when a prompt saw no agent activity for the configured prompt timeout.
+
+    `session_stopped` tells whether the agent ignored the cancellation and its session was torn down
+    (the user must start a new one) or honoured it and the session is still usable.
+    """
+
+    def __init__(self, timeout_seconds: float, *, session_stopped: bool) -> None:
+        self.timeout_seconds = timeout_seconds
+        self.session_stopped = session_stopped
+        message = f"The agent showed no activity for {timeout_seconds:g}s, so the prompt was cancelled."
+        if session_stopped:
+            message += " The agent did not react to the cancellation, so the session was stopped. Use /new or /resume."
+        else:
+            message += " The session is still active."
+        super().__init__(message)

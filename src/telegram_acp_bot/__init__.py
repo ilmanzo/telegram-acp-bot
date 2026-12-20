@@ -45,6 +45,7 @@ ALLOWED_USERNAMES_ENV = "TELEGRAM_ALLOWED_USERNAMES"
 SCHEDULE_LANGUAGES_ENV = "ACP_SCHEDULE_LANGUAGES"
 STDIO_LIMIT_ENV = "ACP_STDIO_LIMIT"
 CONNECT_TIMEOUT_ENV = "ACP_CONNECT_TIMEOUT"
+PROMPT_TIMEOUT_ENV = "ACP_PROMPT_TIMEOUT"
 WORKSPACE_ROOTS_ENV = "ACP_WORKSPACE_ROOTS"
 DEFAULT_STDIO_LIMIT = 8_388_608
 DEFAULT_CONNECT_TIMEOUT = 30.0
@@ -175,6 +176,16 @@ def get_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--acp-prompt-timeout",
+        default=None,
+        type=_positive_finite_float,
+        help=(
+            "Cancel a prompt once the agent showed no activity for this many seconds; an agent that ignores "
+            "the cancellation is stopped. Time spent waiting for a permission answer does not count. "
+            f"Default: {PROMPT_TIMEOUT_ENV}, or off when unset."
+        ),
+    )
+    parser.add_argument(
         "--max-scheduled-tasks-per-chat",
         default=None,
         type=_positive_int,
@@ -300,6 +311,8 @@ def _apply_config_file_defaults(
         updates["acp_stdio_limit"] = int(acp_cfg["stdio_limit"])
     if not os.getenv(CONNECT_TIMEOUT_ENV) and "connect_timeout" in acp_cfg:
         updates["acp_connect_timeout"] = float(acp_cfg["connect_timeout"])
+    if not os.getenv(PROMPT_TIMEOUT_ENV) and "prompt_timeout" in acp_cfg:
+        updates["acp_prompt_timeout"] = float(acp_cfg["prompt_timeout"])
     if not os.getenv(ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV) and "max_scheduled_tasks_per_chat" in acp_cfg:
         updates["max_scheduled_tasks_per_chat"] = int(acp_cfg["max_scheduled_tasks_per_chat"])
 
@@ -321,14 +334,14 @@ def _set_parser_defaults(parser: argparse.ArgumentParser, updates: dict[str, obj
 
 
 def _resolve_numeric_settings(parser: argparse.ArgumentParser, opts: argparse.Namespace) -> None:
-    """Fill in ``acp_stdio_limit``, ``acp_connect_timeout`` and ``max_scheduled_tasks_per_chat`` after parsing.
+    """Fill in the numeric settings (stdio limit, timeouts, task cap) after parsing.
 
     Precedence is CLI flag > environment variable > config file > built-in default.
     The environment is read here, not while building the parser, so a malformed value
     becomes a regular parser error and never breaks ``--help``, ``--version`` or sub-commands.
     CLI values are already validated by their argparse ``type``; config-file values are re-checked here.
     """
-    settings: tuple[tuple[str, str, str, Callable[[str], float], float], ...] = (
+    settings: tuple[tuple[str, str, str, Callable[[str], float], float | None], ...] = (
         ("acp_stdio_limit", STDIO_LIMIT_ENV, "acp.stdio_limit", _positive_int, DEFAULT_STDIO_LIMIT),
         (
             "acp_connect_timeout",
@@ -337,6 +350,7 @@ def _resolve_numeric_settings(parser: argparse.ArgumentParser, opts: argparse.Na
             _positive_finite_float,
             DEFAULT_CONNECT_TIMEOUT,
         ),
+        ("acp_prompt_timeout", PROMPT_TIMEOUT_ENV, "acp.prompt_timeout", _positive_finite_float, None),
         (
             "max_scheduled_tasks_per_chat",
             ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV,
@@ -597,6 +611,7 @@ def main(args: list[str] | None = None) -> int:
         channel_state_file=channel_state_file,
         stdio_limit=opts.acp_stdio_limit,
         connect_timeout=opts.acp_connect_timeout,
+        prompt_timeout=opts.acp_prompt_timeout,
         workspace_roots=workspace_roots,
     )
     scheduled_task_store = ScheduledTaskStore(scheduled_tasks_db, max_tasks_per_chat=opts.max_scheduled_tasks_per_chat)

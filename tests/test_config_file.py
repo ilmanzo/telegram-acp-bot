@@ -255,3 +255,13 @@ def test_mcp_servers_remote_url_not_string(tmp_path: Path) -> None:
 def test_mcp_servers_remote_headers_not_string_dict(tmp_path: Path) -> None:
     with pytest.raises(ConfigFileError, match=r"'headers' must be an object"):
         load_config_file(write_config(tmp_path, {"mcp_servers": {"srv": {"url": "http://x", "headers": {"h": 1}}}}))
+
+
+@pytest.mark.parametrize("value", ["soon", True, None])
+def test_acp_prompt_timeout_must_be_a_number(tmp_path: Path, value) -> None:
+    with pytest.raises(ConfigFileError, match=r"'acp\.prompt_timeout' must be a number"):
+        load_config_file(write_config(tmp_path, {"acp": {"prompt_timeout": value}}))
+
+
+def test_acp_prompt_timeout_accepts_numbers(tmp_path: Path) -> None:
+    assert load_config_file(write_config(tmp_path, {"acp": {"prompt_timeout": 90}}))["acp"]["prompt_timeout"] == 90  # noqa: PLR2004

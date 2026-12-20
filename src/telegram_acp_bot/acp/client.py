@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import cast
@@ -73,8 +74,26 @@ class _AcpClient:
         self._files: dict[str, list[FilePayload]] = {}
         self._active_tool_blocks: dict[str, _ActiveToolBlock | None] = {}
         self._completed_tool_blocks: dict[str, list[AgentActivityBlock]] = {}
+        self._last_activity: dict[str, float] = {}
+        self._waiting_for_permission: dict[str, int] = {}
+
+    def idle_seconds(self, session_id: str) -> float:
+        """Return how long the agent has shown no sign of life for `session_id`.
+
+        Any `session/update` counts as activity, and so does the end of a permission request. While a
+        permission request is waiting for the user the agent is blocked on us, not hung, so the
+        idle time is `0`.
+        """
+        if self._waiting_for_permission.get(session_id, 0) > 0:
+            return 0.0
+        last = self._last_activity.get(session_id)
+        return 0.0 if last is None else time.monotonic() - last
+
+    def _touch(self, session_id: str) -> None:
+        self._last_activity[session_id] = time.monotonic()
 
     def start_capture(self, session_id: str) -> None:
+        self._touch(session_id)
         self._buffers[session_id] = []
         self._pending_non_tool_text[session_id] = []
         self._pending_non_tool_state[session_id] = _PendingTextState()
@@ -103,7 +122,12 @@ class _AcpClient:
             session_id,
             f"permission requested for {tool_call.title} ({tool_call.tool_call_id}), options={len(options)}",
         )
-        return await self._permission_decider(session_id, options, tool_call)
+        self._waiting_for_permission[session_id] = self._waiting_for_permission.get(session_id, 0) + 1
+        try:
+            return await self._permission_decider(session_id, options, tool_call)
+        finally:
+            self._waiting_for_permission[session_id] -= 1
+            self._touch(session_id)
 
     async def session_update(
         self,
@@ -112,6 +136,7 @@ class _AcpClient:
         **kwargs: object,
     ) -> None:
         del kwargs
+        self._touch(session_id)
 
         if isinstance(update, ToolCallStart):
             label = update.kind or "other"

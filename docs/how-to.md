@@ -79,6 +79,14 @@ Like `/new`, `/resume` keeps the current session active if the selected session 
 
 Shows the active session workspace.
 
+Show what the agent of this conversation is doing:
+
+```text
+/status
+```
+
+Shows the session id and workspace, the agent program name, PID, uptime and memory (RSS), whether a prompt is running, the queued prompt (`0/1` or `1/1`), the pending scheduled tasks, the prompt timeout and the permission mode. In a forum topic it describes that topic's session only. It does not show the agent's arguments or environment. Uptime counts from the moment the session became ready. Memory is only read on Linux and is `n/a` elsewhere; it covers the agent process itself, not child processes such as MCP servers.
+
 ## 5. Cancel, stop, and clear
 
 Cancel current in-flight operation:
@@ -102,6 +110,22 @@ Clear current session:
 ```text
 /clear
 ```
+
+(prompt-timeout)=
+### Stop hung prompts automatically
+
+Set {term}`ACP_PROMPT_TIMEOUT` (or `--acp-prompt-timeout`) to cancel prompts whose agent has gone silent:
+
+```bash
+ACP_PROMPT_TIMEOUT=900 uv run telegram-acp-bot
+```
+
+It is an **inactivity** timeout: every update the agent sends (text, tool calls, plans) restarts the clock, and the time spent waiting for your permission answer does not count. After the timeout the bot sends `session/cancel` and tells you in the chat. Two outcomes:
+
+- The agent honours the cancellation: the session stays active and you can send the next prompt.
+- The agent does nothing for 10 more seconds: the bot stops the agent and its child processes and says so. Use `/new` or `/resume` to continue.
+
+A prompt waiting in the busy queue is sent afterwards in both cases. Without a session left, it is answered with the usual "no active session" notice.
 
 ## 6. Switch activity mode
 
@@ -270,6 +294,7 @@ Add the bot to a group and talk to it there. In a group with **topics** (a forum
 /new /home/user/api        # in topic "API": this topic works on the API repository
 /new /home/user/website    # in topic "Website": a different session, running at the same time
 /session                   # in any topic: shows that topic's workspace
+/status                    # in any topic: that topic's agent PID, memory, queue
 ```
 
 Rules to keep in mind:

@@ -56,6 +56,10 @@ The bot entrypoint is `telegram-acp-bot`.
   Default: {term}`ACP_CONNECT_TIMEOUT`.
   Timeout in seconds for ACP `initialize` + `new_session` handshake. Must be a positive, finite number.
 
+- `--acp-prompt-timeout`
+  Default: {term}`ACP_PROMPT_TIMEOUT` (off when unset).
+  Seconds without agent activity after which a prompt is cancelled; an agent that ignores the cancellation is stopped. Must be a positive, finite number. See {ref}`prompt-timeout`.
+
 - `--max-scheduled-tasks-per-chat`
   Default: {term}`ACP_MAX_SCHEDULED_TASKS_PER_CHAT`.
   Maximum number of pending or running scheduled tasks per chat. Must be a positive integer. See {ref}`scheduling-limits`.

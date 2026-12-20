@@ -31,6 +31,7 @@ BOT_COMMANDS: tuple[tuple[str, str], ...] = (
     ("scheduled", "List and cancel scheduled follow-ups"),
     ("mode", "Show or set activity mode [normal|compact|verbose]"),
     ("session", "Show the active session workspace"),
+    ("status", "Show agent runtime status (PID, memory, queue)"),
     ("cancel", "Cancel the current agent operation"),
     ("stop", "Stop the current session"),
     ("clear", "Clear the current session"),

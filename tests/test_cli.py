@@ -686,6 +686,7 @@ def test_main_rejects_blank_explicit_config_path():
 def clean_numeric_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("ACP_STDIO_LIMIT", raising=False)
     monkeypatch.delenv("ACP_CONNECT_TIMEOUT", raising=False)
+    monkeypatch.delenv("ACP_PROMPT_TIMEOUT", raising=False)
     monkeypatch.delenv(ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, raising=False)
 
 
@@ -707,6 +708,11 @@ def clean_numeric_env(monkeypatch: pytest.MonkeyPatch):
         ("ACP_CONNECT_TIMEOUT", "nan"),
         ("ACP_CONNECT_TIMEOUT", "inf"),
         ("ACP_CONNECT_TIMEOUT", "1e999"),
+        ("ACP_PROMPT_TIMEOUT", "fast"),
+        ("ACP_PROMPT_TIMEOUT", "0"),
+        ("ACP_PROMPT_TIMEOUT", "-3"),
+        ("ACP_PROMPT_TIMEOUT", "nan"),
+        ("ACP_PROMPT_TIMEOUT", "inf"),
     ],
 )
 @pytest.mark.usefixtures("clean_numeric_env")
@@ -737,6 +743,7 @@ def test_broken_numeric_env_does_not_break_help_version_or_subcommands(
 ):
     monkeypatch.setenv("ACP_STDIO_LIMIT", "8M")
     monkeypatch.setenv("ACP_CONNECT_TIMEOUT", "fast")
+    monkeypatch.setenv("ACP_PROMPT_TIMEOUT", "soon")
 
     try:
         code = main(argv)
@@ -757,6 +764,10 @@ def test_broken_numeric_env_does_not_break_help_version_or_subcommands(
         ("--acp-connect-timeout", "nan"),
         ("--acp-connect-timeout", "inf"),
         ("--acp-connect-timeout", "-1"),
+        ("--acp-prompt-timeout", "0"),
+        ("--acp-prompt-timeout", "nan"),
+        ("--acp-prompt-timeout", "inf"),
+        ("--acp-prompt-timeout", "soon"),
     ],
 )
 def test_main_rejects_invalid_numeric_flag(mocker, capsys, clean_numeric_env, flag: str, value: str):
@@ -1203,3 +1214,50 @@ def test_restart_still_execs_with_real_token(mocker):
         ]
     )
     mock_execvp.assert_called_once_with("uv", ["uv", "run", "x", "--telegram-token", _LEAKY_TOKEN])
+
+
+PROMPT_TIMEOUT_ENV_VALUE = 120.0
+PROMPT_TIMEOUT_CLI_VALUE = 45.5
+PROMPT_TIMEOUT_CONFIG_VALUE = 900
+
+
+def test_prompt_timeout_is_off_by_default(mocker, clean_numeric_env):
+    mock_service = mocker.patch("telegram_acp_bot.AcpAgentService")
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+
+    assert main(["--telegram-token", "TOKEN", "--agent-command", "agent"]) == 0
+    assert mock_service.call_args.kwargs["prompt_timeout"] is None
+
+
+def test_prompt_timeout_precedence_is_cli_then_env_then_config_file(mocker, monkeypatch, tmp_path, clean_numeric_env):
+    mock_service = mocker.patch("telegram_acp_bot.AcpAgentService")
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    config_path = _write_config(
+        tmp_path,
+        {"telegram": {"bot_token": "T"}, "acp": {"agent_command": "a", "prompt_timeout": PROMPT_TIMEOUT_CONFIG_VALUE}},
+    )
+
+    assert main(["--config", str(config_path)]) == 0
+    assert mock_service.call_args.kwargs["prompt_timeout"] == PROMPT_TIMEOUT_CONFIG_VALUE
+
+    monkeypatch.setenv("ACP_PROMPT_TIMEOUT", str(PROMPT_TIMEOUT_ENV_VALUE))
+    assert main(["--config", str(config_path)]) == 0
+    assert mock_service.call_args.kwargs["prompt_timeout"] == PROMPT_TIMEOUT_ENV_VALUE
+
+    assert main(["--config", str(config_path), "--acp-prompt-timeout", str(PROMPT_TIMEOUT_CLI_VALUE)]) == 0
+    assert mock_service.call_args.kwargs["prompt_timeout"] == PROMPT_TIMEOUT_CLI_VALUE
+
+
+@pytest.mark.parametrize("value", [0, -5, 1e999])
+def test_invalid_prompt_timeout_in_config_file_names_the_key(mocker, tmp_path, capsys, clean_numeric_env, value):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    config_path = tmp_path / "bad.json"
+    config_path.write_text(
+        json.dumps({"telegram": {"bot_token": "T"}, "acp": {"agent_command": "a", "prompt_timeout": value}})
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--config", str(config_path)])
+
+    assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
+    assert "acp.prompt_timeout" in capsys.readouterr().err

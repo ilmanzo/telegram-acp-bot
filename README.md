@@ -57,7 +57,7 @@ To keep it running, there are a container image (`Dockerfile`, `deploy/compose.y
 (`deploy/systemd/`). See the [deployment guide](https://mgaitan.github.io/telegram-acp-bot/deployment.html).
 
 Current interaction capabilities:
-- `/new [workspace]`, `/resume [N|workspace]`, `/session`, `/cancel`, `/stop`, `/clear`, `/restart [N [workspace]]`
+- `/new [workspace]`, `/resume [N|workspace]`, `/session`, `/status`, `/cancel`, `/stop`, `/clear`, `/restart [N [workspace]]`
 - Workspaces are confined to `ACP_WORKSPACE_ROOTS` (default: the default workspace); `/new /` or `/new ../..` is refused
 - `/mode [normal|compact|verbose]` to switch the activity display per chat
 - Interactive permission prompts with inline buttons (`Always`, `This time`, `Deny`)

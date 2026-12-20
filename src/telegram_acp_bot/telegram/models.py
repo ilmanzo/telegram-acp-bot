@@ -20,6 +20,7 @@ from telegram_acp_bot.acp.models import (
     PromptFile,
     PromptImage,
     ResumableSession,
+    SessionStatus,
 )
 from telegram_acp_bot.core.conversation import ConversationKey
 
@@ -119,6 +120,8 @@ class AgentService(Protocol):
     async def stop(self, *, key: ConversationKey) -> bool: ...
 
     async def clear(self, *, key: ConversationKey) -> bool: ...
+
+    def get_session_status(self, *, key: ConversationKey) -> SessionStatus | None: ...
 
     def get_permission_policy(self, *, key: ConversationKey) -> PermissionPolicy | None: ...
 

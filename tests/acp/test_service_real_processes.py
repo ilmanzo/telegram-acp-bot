@@ -13,7 +13,7 @@ from typing import cast
 
 import pytest
 
-from telegram_acp_bot.acp.models import AgentOutputLimitExceededError
+from telegram_acp_bot.acp.models import AgentOutputLimitExceededError, AgentPromptTimeoutError
 from telegram_acp_bot.acp.protocols import AcpHandshakeTimeoutError
 from telegram_acp_bot.acp.service import AcpAgentService
 from telegram_acp_bot.core.conversation import ConversationKey
@@ -238,3 +238,37 @@ async def test_line_under_limit_is_not_rejected_with_real_transport(tmp_path: Pa
     assert reply is not None
     assert live.output_reader is not None
     assert not live.output_reader.overflowed
+
+
+async def test_prompt_timeout_stops_a_hung_agent_and_its_children(tmp_path: Path, process_groups, monkeypatch):
+    monkeypatch.setattr("telegram_acp_bot.acp.service.PROMPT_CANCEL_GRACE_SECONDS", 0.5)
+    pidfile = tmp_path / "child.pid"
+    service = make_service("hang", str(pidfile), connect_timeout=WAIT_SECONDS, prompt_timeout=0.3)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
+    live = service._live_by_key[ConversationKey(1)]
+    process_groups.append(pid_of(live.process))
+    child_pid = await read_pid(pidfile)
+
+    with pytest.raises(AgentPromptTimeoutError) as excinfo:
+        await service.prompt(key=ConversationKey(1), text="hi")
+
+    assert excinfo.value.session_stopped is True
+    assert live.process.returncode is not None
+    assert not live.prompt_lock.locked()
+    assert ConversationKey(1) not in service._live_by_key
+    await wait_until(lambda: not pid_is_alive(child_pid), what="child killed")
+
+
+async def test_prompt_timeout_keeps_an_agent_that_honours_cancel(tmp_path: Path, process_groups):
+    service = make_service("cancel-aware", connect_timeout=WAIT_SECONDS, prompt_timeout=0.3)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
+    live = service._live_by_key[ConversationKey(1)]
+    process_groups.append(pid_of(live.process))
+
+    with pytest.raises(AgentPromptTimeoutError) as excinfo:
+        await service.prompt(key=ConversationKey(1), text="hi")
+
+    assert excinfo.value.session_stopped is False
+    assert live.process.returncode is None
+    assert service._live_by_key[ConversationKey(1)] is live
+    assert await service.stop(key=ConversationKey(1))

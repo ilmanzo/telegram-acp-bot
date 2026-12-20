@@ -108,10 +108,9 @@ def _validate_acp_section(acp: dict[str, Any], path: Path) -> None:
             f"'acp.activity_mode' must be one of {sorted(_VALID_ACTIVITY_MODES)}, got {acp['activity_mode']!r}",
         )
     _validate_integers(acp, path)
-    if "connect_timeout" in acp and (
-        isinstance(acp["connect_timeout"], bool) or not isinstance(acp["connect_timeout"], (int, float))
-    ):
-        raise _err(path, "'acp.connect_timeout' must be a number")
+    for key in ("connect_timeout", "prompt_timeout"):
+        if key in acp and (isinstance(acp[key], bool) or not isinstance(acp[key], (int, float))):
+            raise _err(path, f"'acp.{key}' must be a number")
 
 
 def _validate_integers(acp: dict[str, Any], path: Path) -> None:

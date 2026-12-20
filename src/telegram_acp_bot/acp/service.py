@@ -11,6 +11,7 @@ import logging
 import mimetypes
 import os
 import signal
+import time
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from pathlib import Path
@@ -30,6 +31,7 @@ from acp.schema import (
     Implementation,
     McpServerStdio,
     PermissionOption,
+    PromptResponse,
     RequestPermissionResponse,
     SessionInfo,
     ToolCall,
@@ -40,6 +42,7 @@ from telegram_acp_bot.acp.client import _AcpClient
 from telegram_acp_bot.acp.models import (
     AgentActivityBlock,
     AgentOutputLimitExceededError,
+    AgentPromptTimeoutError,
     AgentReply,
     FilePayload,
     ImagePayload,
@@ -51,7 +54,9 @@ from telegram_acp_bot.acp.models import (
     PromptFile,
     PromptImage,
     ResumableSession,
+    SessionStatus,
 )
+from telegram_acp_bot.acp.process_info import read_rss_bytes
 from telegram_acp_bot.acp.protocols import (
     AcpConnectionFactory,
     AcpHandshakeTimeoutError,
@@ -78,6 +83,7 @@ from telegram_acp_bot.mcp.state import (
 logger = logging.getLogger(__name__)
 
 PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 3
+PROMPT_CANCEL_GRACE_SECONDS = 10
 
 
 def _is_missing_process_error(exc: OSError) -> bool:
@@ -135,6 +141,7 @@ class AcpAgentService:
         channel_state_file: Path | None = None,
         stdio_limit: int = 8_388_608,
         connect_timeout: float = 30.0,
+        prompt_timeout: float | None = None,
         workspace_roots: Iterable[Path] | None = None,
         connector: AcpConnectionFactory | None = None,
         spawner: AcpSpawnFn | None = None,
@@ -143,6 +150,8 @@ class AcpAgentService:
             raise ValueError(stdio_limit)
         if connect_timeout <= 0:
             raise ValueError(connect_timeout)
+        if prompt_timeout is not None and prompt_timeout <= 0:
+            raise ValueError(prompt_timeout)
         self._workspace_roots = None if workspace_roots is None else resolve_roots(workspace_roots)
         if self._workspace_roots is not None and not self._workspace_roots:
             msg = "workspace_roots must not be empty; pass None to disable confinement"
@@ -156,6 +165,7 @@ class AcpAgentService:
         self._channel_state_file = channel_state_file
         self._stdio_limit = stdio_limit
         self._connect_timeout = connect_timeout
+        self._prompt_timeout = prompt_timeout
         self._connector = connector or cast(AcpConnectionFactory, connect_to_agent)
         self._spawner = spawner or cast(AcpSpawnFn, asyncio.create_subprocess_exec)
         self._live_by_key: dict[ConversationKey, _LiveSession] = {}
@@ -301,7 +311,9 @@ class AcpAgentService:
 
                 try:
                     try:
-                        await live.connection.prompt(session_id=live.acp_session_id, prompt=prompt_blocks)
+                        await self._await_prompt(key=key, live=live, prompt_blocks=prompt_blocks)
+                    except AgentPromptTimeoutError:
+                        raise
                     except Exception as exc:
                         if live.output_reader is not None and live.output_reader.overflowed:
                             raise AgentOutputLimitExceededError from exc
@@ -338,24 +350,113 @@ class AcpAgentService:
         if live is None:
             return False
 
-        await live.connection.cancel(session_id=live.acp_session_id)
+        await self._send_cancel(live)
         return True
+
+    @staticmethod
+    async def _send_cancel(live: _LiveSession) -> None:
+        await live.connection.cancel(session_id=live.acp_session_id)
 
     async def stop(self, *, key: ConversationKey) -> bool:
         async with self._key_locks[key]:
-            live = self._live_by_key.pop(key, None)
+            live = self._live_by_key.get(key)
             if live is None:
                 return False
-
-            self._cancel_pending_permissions(key)
-            self._registry.clear(key)
-            self._key_by_session.pop(live.acp_session_id, None)
-            await self._shutdown(live.process, live.connection)
-            await self._drop_channel_session_mapping(session_id=live.acp_session_id)
+            await self._discard_live(key, live)
             return True
+
+    async def _discard_live(self, key: ConversationKey, live: _LiveSession) -> None:
+        """Forget `live` as the conversation's session and stop its agent. Call with the key lock held."""
+        self._live_by_key.pop(key, None)
+        self._cancel_pending_permissions(key)
+        self._registry.clear(key)
+        self._key_by_session.pop(live.acp_session_id, None)
+        await self._shutdown(live.process, live.connection)
+        await self._drop_channel_session_mapping(session_id=live.acp_session_id)
+
+    async def _await_prompt(
+        self,
+        *,
+        key: ConversationKey,
+        live: _LiveSession,
+        prompt_blocks: list[PromptContentBlock],
+    ) -> None:
+        """Run `session/prompt`; with a prompt timeout, give up once the agent has been silent for that long.
+
+        The timeout is an *inactivity* timeout: every `session/update` restarts it, and it does not run
+        while a permission request waits for the user (see `_AcpClient.idle_seconds`). On expiry the prompt
+        is cancelled with `session/cancel`. An agent that then completes the prompt (ACP asks for
+        `stopReason: cancelled`) keeps its session; one that does not within
+        `PROMPT_CANCEL_GRACE_SECONDS` is considered hung and is shut down, which also releases
+        `prompt_lock`. Either way {py:class}`~telegram_acp_bot.acp.models.AgentPromptTimeoutError` is raised.
+        """
+        timeout = self._prompt_timeout
+        if timeout is None:
+            await live.connection.prompt(session_id=live.acp_session_id, prompt=prompt_blocks)
+            return
+        task = asyncio.ensure_future(live.connection.prompt(session_id=live.acp_session_id, prompt=prompt_blocks))
+        try:
+            delay = timeout
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=delay)
+                if done:
+                    await task
+                    return
+                delay = timeout - live.client.idle_seconds(live.acp_session_id)
+                if delay <= 0:
+                    break
+            with bind_log_context(key=key, session_id=live.acp_session_id):
+                logger.warning("Prompt timed out after %gs without agent activity; cancelling", timeout)
+            if not await self._cancel_and_wait(live, task):
+                await self._discard_hung_session(key, live)
+                raise AgentPromptTimeoutError(timeout, session_stopped=True)
+            raise AgentPromptTimeoutError(timeout, session_stopped=self._live_by_key.get(key) is not live)
+        finally:
+            if not task.done():
+                task.cancel()
+            if task.done() and not task.cancelled():
+                task.exception()
+
+    async def _cancel_and_wait(self, live: _LiveSession, task: asyncio.Future[PromptResponse]) -> bool:
+        """Send `session/cancel` and wait up to the grace period for the prompt to end; tell whether it did."""
+        try:
+            async with asyncio.timeout(PROMPT_CANCEL_GRACE_SECONDS):
+                with contextlib.suppress(Exception):
+                    await self._send_cancel(live)
+                await asyncio.wait({task})
+        except TimeoutError:
+            return False
+        return True
+
+    async def _discard_hung_session(self, key: ConversationKey, live: _LiveSession) -> None:
+        """Stop the agent that ignored `session/cancel`, unless the session was replaced or stopped meanwhile."""
+        with bind_log_context(key=key, session_id=live.acp_session_id):
+            logger.error("Agent ignored cancellation for %ss; stopping its session", PROMPT_CANCEL_GRACE_SECONDS)
+        async with self._key_locks[key]:
+            if self._live_by_key.get(key) is live:
+                await self._discard_live(key, live)
 
     async def clear(self, *, key: ConversationKey) -> bool:
         return await self.stop(key=key)
+
+    def get_session_status(self, *, key: ConversationKey) -> SessionStatus | None:
+        """Return a runtime snapshot of the conversation's live session, or `None` without one."""
+        live = self._live_by_key.get(key)
+        if live is None:
+            return None
+        pid: int | None = getattr(live.process, "pid", None)
+        return SessionStatus(
+            session_id=live.acp_session_id,
+            workspace=live.workspace,
+            permission_mode=live.permission_mode,
+            prompt_running=live.prompt_lock.locked(),
+            pending_permission_requests=sum(1 for pending in self._pending_permissions.values() if pending.key == key),
+            prompt_timeout_seconds=self._prompt_timeout,
+            agent_program=Path(self._program).name,
+            agent_pid=pid,
+            uptime_seconds=time.monotonic() - live.started_at,
+            rss_bytes=read_rss_bytes(pid),
+        )
 
     def get_permission_policy(self, *, key: ConversationKey) -> PermissionPolicy | None:
         live = self._live_by_key.get(key)

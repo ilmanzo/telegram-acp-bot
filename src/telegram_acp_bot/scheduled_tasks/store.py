@@ -340,6 +340,24 @@ class ScheduledTaskStore:
             ).fetchall()
         return [self._row_to_task(row) for row in rows]
 
+    def count_tasks_for_chat(
+        self,
+        *,
+        chat_id: int,
+        message_thread_id: int | None = None,
+        statuses: tuple[ScheduledTaskStatus, ...] = ("pending", "running"),
+    ) -> int:
+        """Count scheduled tasks of one conversation in `statuses` (see {py:meth}`list_tasks_for_chat`)."""
+
+        placeholders = ", ".join("?" for _ in statuses)
+        with self._connect() as connection:
+            row = connection.execute(
+                f"SELECT COUNT(*) FROM scheduled_tasks WHERE chat_id = ? AND message_thread_id IS ? "
+                f"AND status IN ({placeholders})",
+                (chat_id, message_thread_id, *statuses),
+            ).fetchone()
+        return int(row[0])
+
     def cancel_task(self, *, chat_id: int, task_id: str, message_thread_id: int | None = None) -> bool:
         """Cancel one pending task of the given conversation (see {py:meth}`list_tasks_for_chat`)."""
 

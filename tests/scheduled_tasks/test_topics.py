@@ -167,3 +167,16 @@ def test_a_running_prompt_blocks_agent_prompts_only_in_its_own_topic(store: Sche
     with pytest.raises(ScheduledTaskRejectedError, match="running in this conversation"):
         agent_prompt(TOPIC_A)
     assert agent_prompt(TOPIC_B).message_thread_id == TOPIC_B
+
+
+def test_count_tasks_is_per_conversation_and_status(store: ScheduledTaskStore):
+    first, second = add(store, 7), add(store, 7)
+    add(store, None)
+    store.mark_done(first.id)
+
+    assert store.count_tasks_for_chat(chat_id=CHAT_ID, message_thread_id=7) == 1
+    assert store.count_tasks_for_chat(chat_id=CHAT_ID, message_thread_id=7, statuses=("done",)) == 1
+    assert store.count_tasks_for_chat(chat_id=CHAT_ID, message_thread_id=7, statuses=()) == 0
+    assert store.count_tasks_for_chat(chat_id=CHAT_ID) == 1
+    assert store.count_tasks_for_chat(chat_id=CHAT_ID, message_thread_id=8) == 0
+    assert second.id != first.id

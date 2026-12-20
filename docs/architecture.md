@@ -64,6 +64,13 @@ The queue is policy-free about Telegram: the bridge injects `run` (execute a pro
 
 One handler per activity mode (`normal`, `compact`, `verbose`) decides how agent activity is shown. Each handler owns its per-conversation state: the compact handler holds the status message id, label, lock and animation task; the verbose handler holds its stream messages and queues. The bridge only calls the handler interface (`on_activity_event`, `on_permission_request`, `finalize_reply`, `handle_empty_reply`, `clear_chat_state`, which all take the conversation key).
 
+## Prompt timeout and `/status`
+
+Both live in `AcpAgentService`; the bridge only formats and reports.
+
+- `ACP_PROMPT_TIMEOUT` is an *inactivity* timeout. `_AcpClient` stamps every `session/update` (and the end of every permission request) and counts permission requests that wait for the user; `idle_seconds` is `0` while one waits. `AcpAgentService._await_prompt` wakes after the timeout, re-arms itself for the remaining time if the agent was active, and otherwise sends `session/cancel` and waits `PROMPT_CANCEL_GRACE_SECONDS` for the prompt to end. A prompt that ended keeps the session; one that did not gets its process group shut down through the same path as `/stop` (`_discard_live`, under the conversation lock, and only if that session is still the current one). Both outcomes raise `AgentPromptTimeoutError`, which `TelegramBridge._request_reply` turns into a chat message. Because the error is handled like any other failed prompt, `PromptQueue` still drains the queued prompt afterwards.
+- `AcpAgentService.get_session_status` returns a frozen `SessionStatus`: agent program basename (never its arguments), PID, uptime since the session became ready (`_LiveSession.started_at`, monotonic), RSS from `/proc/<pid>/status` (`acp/process_info.py`, `None` off Linux) and the permission and timeout settings. The bridge adds what it owns: queue depth (`PromptQueue.pending_by_key`) and the scheduled-task count (`ScheduledTaskStore.count_tasks_for_chat`).
+
 ## Where does new code go?
 
 | Change | Place |
