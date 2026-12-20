@@ -32,6 +32,9 @@ The bot will reply with the ACP `session_id` and workspace path.
 
 Use `/new` when you want a different session/workspace than the current one.
 
+The new agent is started first and replaces the current one only once it is ready.
+If it fails to start, the current session stays active and keeps working.
+
 ## 3. Resume an existing ACP session
 
 List resumable sessions and pick one from buttons:
@@ -59,6 +62,8 @@ When you tap a button, the bot calls ACP `session/load` and switches the active 
 `/resume` accepts either an index or a workspace path (not both in the same command).
 
 If your agent does not support ACP `session/list`, `/resume` will report it.
+
+Like `/new`, `/resume` keeps the current session active if the selected session cannot be loaded.
 
 ## 4. Inspect current session
 
@@ -252,6 +257,10 @@ Session resumed: <session_id> in <workspace>
 - The first prompt creates a session implicitly when none is active (including after `/restart`).
 - `/new` replaces the active session for that chat and is intended for explicitly switching to another workspace/session.
 - `/resume` is ACP-native (`session/list` + `session/load`) and depends on agent capabilities.
+- `/new`, `/resume` and `/stop` run one at a time per chat, in the order they arrive.
+  For example, `/stop` sent while a slow `/new` is starting waits for it and then stops the new session.
+- When a session is replaced, its pending permission prompts are cancelled (their buttons stop working)
+  and a prompt still running on it is aborted.
 - `/mode` is stored per Telegram chat, so different chats can use different activity modes.
 
 ## Logging and traceability

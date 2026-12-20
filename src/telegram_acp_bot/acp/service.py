@@ -11,6 +11,7 @@ import logging
 import mimetypes
 import os
 import signal
+from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
 from typing import cast
@@ -105,7 +106,16 @@ def _kill_process(process: ProcessLike) -> None:
 
 
 class AcpAgentService:
-    """ACP-backed service to manage one running agent session per Telegram chat."""
+    """ACP-backed service to manage one running agent session per Telegram chat.
+
+    Concurrency: {py:meth}`new_session`, {py:meth}`load_session` and {py:meth}`stop` (and so
+    {py:meth}`clear`) are serialized per chat by a non-reentrant lock; chats do not block each
+    other. A replacement starts the new agent first and swaps it in only once it is ready, so
+    a failed start leaves the previous session untouched. Everything else (`prompt`, `cancel`,
+    permission handling, {py:meth}`list_resumable_sessions`) takes no lock and keeps using the
+    current live session while a replacement is starting. Nothing running under the lock calls
+    back into these methods.
+    """
 
     def __init__(  # noqa: PLR0913
         self,
@@ -143,6 +153,7 @@ class AcpAgentService:
         self._permission_prompt_handler: Callable[[PermissionRequest], Awaitable[None]] | None = None
         self._activity_event_handler: Callable[[int, AgentActivityBlock], Awaitable[None]] | None = None
         self._channel_state_lock = asyncio.Lock()
+        self._chat_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def new_session(self, *, chat_id: int, workspace: Path) -> str:
         workspace = self._normalize_workspace(workspace)
@@ -152,35 +163,30 @@ class AcpAgentService:
             raise ValueError(workspace)
         workspace.mkdir(parents=True, exist_ok=True)
 
-        existing = self._live_by_chat.pop(chat_id, None)
-        if existing is not None:
-            await self._shutdown(existing.process, existing.connection)
-            await self._drop_channel_session_mapping(session_id=existing.acp_session_id)
-            self._chat_by_session.pop(existing.acp_session_id, None)
-
-        process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
-            chat_id=chat_id
-        )
-        async with self._shutdown_on_error(process, connection):
-            logger.debug("Requesting ACP new_session for chat_id=%s", chat_id)
-            session = await asyncio.wait_for(
-                connection.new_session(cwd=str(workspace), mcp_servers=list(self._mcp_servers)),
-                timeout=self._connect_timeout,
+        async with self._chat_locks[chat_id]:
+            process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
+                chat_id=chat_id
             )
-            self._registry.create_or_replace(chat_id=chat_id, workspace=workspace, session_id=session.session_id)
-            await self._save_channel_session_mapping(chat_id=chat_id, session_id=session.session_id)
-            self._live_by_chat[chat_id] = _LiveSession(
-                acp_session_id=session.session_id,
-                workspace=workspace,
-                process=process,
-                connection=connection,
-                client=client,
-                output_reader=output_reader,
-                supports_load_session=self._supports_load_session(capabilities),
-                supports_session_list=self._supports_session_list(capabilities),
-                permission_mode=self._default_permission_mode,
-            )
-            self._chat_by_session[session.session_id] = chat_id
+            async with self._shutdown_on_error(process, connection):
+                logger.debug("Requesting ACP new_session for chat_id=%s", chat_id)
+                session = await asyncio.wait_for(
+                    connection.new_session(cwd=str(workspace), mcp_servers=list(self._mcp_servers)),
+                    timeout=self._connect_timeout,
+                )
+                previous = await self._install_session(
+                    chat_id=chat_id,
+                    live=self._build_live_session(
+                        session_id=session.session_id,
+                        workspace=workspace,
+                        process=process,
+                        connection=connection,
+                        client=client,
+                        output_reader=output_reader,
+                        capabilities=capabilities,
+                    ),
+                )
+            if previous is not None:
+                await self._retire_session(previous, replaced_by=session.session_id)
         with bind_log_context(chat_id=chat_id, session_id=session.session_id):
             logger.info("ACP session started for chat_id=%s session_id=%s", chat_id, session.session_id)
         return session.session_id
@@ -193,40 +199,35 @@ class AcpAgentService:
             raise ValueError(workspace)
         workspace.mkdir(parents=True, exist_ok=True)
 
-        existing = self._live_by_chat.pop(chat_id, None)
-        if existing is not None:
-            await self._shutdown(existing.process, existing.connection)
-            await self._drop_channel_session_mapping(session_id=existing.acp_session_id)
-            self._chat_by_session.pop(existing.acp_session_id, None)
-
-        process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
-            chat_id=chat_id
-        )
-        async with self._shutdown_on_error(process, connection):
-            if not self._supports_load_session(capabilities):
-                raise SessionLoadNotSupportedError()
-            await asyncio.wait_for(
-                connection.load_session(
-                    cwd=str(workspace),
-                    session_id=session_id,
-                    mcp_servers=list(self._mcp_servers),
-                ),
-                timeout=self._connect_timeout,
+        async with self._chat_locks[chat_id]:
+            process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
+                chat_id=chat_id
             )
-            self._registry.create_or_replace(chat_id=chat_id, workspace=workspace, session_id=session_id)
-            await self._save_channel_session_mapping(chat_id=chat_id, session_id=session_id)
-            self._live_by_chat[chat_id] = _LiveSession(
-                acp_session_id=session_id,
-                workspace=workspace,
-                process=process,
-                connection=connection,
-                client=client,
-                output_reader=output_reader,
-                supports_load_session=self._supports_load_session(capabilities),
-                supports_session_list=self._supports_session_list(capabilities),
-                permission_mode=self._default_permission_mode,
-            )
-            self._chat_by_session[session_id] = chat_id
+            async with self._shutdown_on_error(process, connection):
+                if not self._supports_load_session(capabilities):
+                    raise SessionLoadNotSupportedError()
+                await asyncio.wait_for(
+                    connection.load_session(
+                        cwd=str(workspace),
+                        session_id=session_id,
+                        mcp_servers=list(self._mcp_servers),
+                    ),
+                    timeout=self._connect_timeout,
+                )
+                previous = await self._install_session(
+                    chat_id=chat_id,
+                    live=self._build_live_session(
+                        session_id=session_id,
+                        workspace=workspace,
+                        process=process,
+                        connection=connection,
+                        client=client,
+                        output_reader=output_reader,
+                        capabilities=capabilities,
+                    ),
+                )
+            if previous is not None:
+                await self._retire_session(previous, replaced_by=session_id)
         with bind_log_context(chat_id=chat_id, session_id=session_id):
             logger.info("ACP session loaded for chat_id=%s session_id=%s", chat_id, session_id)
         return session_id
@@ -338,21 +339,17 @@ class AcpAgentService:
         return True
 
     async def stop(self, *, chat_id: int) -> bool:
-        live = self._live_by_chat.pop(chat_id, None)
-        if live is None:
-            return False
+        async with self._chat_locks[chat_id]:
+            live = self._live_by_chat.pop(chat_id, None)
+            if live is None:
+                return False
 
-        stale = [request_id for request_id, pending in self._pending_permissions.items() if pending.chat_id == chat_id]
-        for request_id in stale:
-            pending = self._pending_permissions.pop(request_id)
-            if not pending.future.done():
-                pending.future.set_result(RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled")))
-
-        await self._shutdown(live.process, live.connection)
-        self._registry.clear(chat_id)
-        self._chat_by_session.pop(live.acp_session_id, None)
-        await self._drop_channel_session_mapping(session_id=live.acp_session_id)
-        return True
+            self._cancel_pending_permissions(chat_id)
+            self._registry.clear(chat_id)
+            self._chat_by_session.pop(live.acp_session_id, None)
+            await self._shutdown(live.process, live.connection)
+            await self._drop_channel_session_mapping(session_id=live.acp_session_id)
+            return True
 
     async def clear(self, *, chat_id: int) -> bool:
         return await self.stop(chat_id=chat_id)
@@ -436,6 +433,75 @@ class AcpAgentService:
             logger.info("Permission response accepted: request_id=%s chat_id=%s action=%s", request_id, chat_id, action)
         pending.future.set_result(response)
         return True
+
+    def _build_live_session(  # noqa: PLR0913
+        self,
+        *,
+        session_id: str,
+        workspace: Path,
+        process: ProcessLike,
+        connection: ClientSideConnection,
+        client: _AcpClient,
+        output_reader: BoundedLineReader,
+        capabilities: AgentCapabilities,
+    ) -> _LiveSession:
+        return _LiveSession(
+            acp_session_id=session_id,
+            workspace=workspace,
+            process=process,
+            connection=connection,
+            client=client,
+            output_reader=output_reader,
+            supports_load_session=self._supports_load_session(capabilities),
+            supports_session_list=self._supports_session_list(capabilities),
+            permission_mode=self._default_permission_mode,
+        )
+
+    async def _install_session(self, *, chat_id: int, live: _LiveSession) -> _LiveSession | None:
+        """Make `live` the chat's session and return the session it replaced, if any.
+
+        The state file is written first, because that can fail. Everything after it is
+        synchronous, so no other task observes a half-swapped registry, and the replaced
+        session's pending permission prompts are cancelled in the same step: its buttons stop
+        working at the moment the new session becomes current. The caller must shut the
+        returned session down with {py:meth}`_retire_session`, outside of any error handling
+        for the new agent.
+        """
+        await self._save_channel_session_mapping(chat_id=chat_id, session_id=live.acp_session_id)
+        previous = self._live_by_chat.get(chat_id)
+        self._registry.create_or_replace(chat_id=chat_id, workspace=live.workspace, session_id=live.acp_session_id)
+        self._live_by_chat[chat_id] = live
+        if previous is not None:
+            self._chat_by_session.pop(previous.acp_session_id, None)
+        self._chat_by_session[live.acp_session_id] = chat_id
+        self._cancel_pending_permissions(chat_id)
+        return previous
+
+    async def _retire_session(self, previous: _LiveSession, *, replaced_by: str) -> None:
+        """Shut down a replaced session; failures are logged, never raised (the replacement is live).
+
+        An in-flight prompt on the replaced session is not awaited: closing its connection makes
+        that prompt fail. The state file mapping is kept when the replacement reuses the same
+        ACP session id.
+        """
+        try:
+            await self._shutdown(previous.process, previous.connection)
+        except Exception:
+            logger.exception("Failed to shut down replaced ACP session %s", previous.acp_session_id)
+        if previous.acp_session_id == replaced_by:
+            return
+        try:
+            await self._drop_channel_session_mapping(session_id=previous.acp_session_id)
+        except Exception:
+            logger.exception("Failed to drop state of replaced ACP session %s", previous.acp_session_id)
+
+    def _cancel_pending_permissions(self, chat_id: int) -> None:
+        """Resolve every pending permission prompt of the chat as cancelled and forget it."""
+        stale = [request_id for request_id, pending in self._pending_permissions.items() if pending.chat_id == chat_id]
+        for request_id in stale:
+            pending = self._pending_permissions.pop(request_id)
+            if not pending.future.done():
+                pending.future.set_result(RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled")))
 
     @contextlib.asynccontextmanager
     async def _shutdown_on_error(
