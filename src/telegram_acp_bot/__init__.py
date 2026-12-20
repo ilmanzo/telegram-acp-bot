@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import os
 import shlex
 import sys
+from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
 from typing import Any, cast
@@ -37,6 +39,10 @@ from telegram_acp_bot.telegram.bot import RESTART_EXIT_CODE, BotConfig, Telegram
 ALLOWED_USER_IDS_ENV = "TELEGRAM_ALLOWED_USER_IDS"
 ALLOWED_USERNAMES_ENV = "TELEGRAM_ALLOWED_USERNAMES"
 SCHEDULE_LANGUAGES_ENV = "ACP_SCHEDULE_LANGUAGES"
+STDIO_LIMIT_ENV = "ACP_STDIO_LIMIT"
+CONNECT_TIMEOUT_ENV = "ACP_CONNECT_TIMEOUT"
+DEFAULT_STDIO_LIMIT = 8_388_608
+DEFAULT_CONNECT_TIMEOUT = 30.0
 
 
 def get_version() -> str:
@@ -44,6 +50,32 @@ def get_version() -> str:
         return metadata.version("telegram-acp-bot")
     except metadata.PackageNotFoundError:
         return "unknown"
+
+
+def _positive_int(value: str) -> int:
+    """Parse *value* as an integer greater than zero."""
+    try:
+        number = int(value)
+    except ValueError:
+        msg = f"invalid integer value: {value!r}"
+        raise argparse.ArgumentTypeError(msg) from None
+    if number <= 0:
+        msg = f"must be a positive integer, got {value!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return number
+
+
+def _positive_finite_float(value: str) -> float:
+    """Parse *value* as a finite number greater than zero (rejects ``nan`` and ``inf``)."""
+    try:
+        number = float(value)
+    except ValueError:
+        msg = f"invalid number value: {value!r}"
+        raise argparse.ArgumentTypeError(msg) from None
+    if not math.isfinite(number) or number <= 0:
+        msg = f"must be a positive, finite number, got {value!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return number
 
 
 def get_parser() -> argparse.ArgumentParser:
@@ -110,15 +142,21 @@ def get_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--acp-stdio-limit",
-        default=int(os.getenv("ACP_STDIO_LIMIT", "8388608")),
-        type=int,
-        help="Asyncio StreamReader limit in bytes for ACP stdio transport.",
+        default=None,
+        type=_positive_int,
+        help=(
+            "Asyncio StreamReader limit in bytes for ACP stdio transport. "
+            f"Default: {STDIO_LIMIT_ENV} or {DEFAULT_STDIO_LIMIT}."
+        ),
     )
     parser.add_argument(
         "--acp-connect-timeout",
-        default=float(os.getenv("ACP_CONNECT_TIMEOUT", "30")),
-        type=float,
-        help="Timeout in seconds for ACP initialize/new_session handshake.",
+        default=None,
+        type=_positive_finite_float,
+        help=(
+            "Timeout in seconds for ACP initialize/new_session handshake. "
+            f"Default: {CONNECT_TIMEOUT_ENV} or {DEFAULT_CONNECT_TIMEOUT:g}."
+        ),
     )
     parser.add_argument(
         "--restart-command",
@@ -229,9 +267,9 @@ def _apply_config_file_defaults(
         updates["workspace"] = acp_cfg["workspace"]
 
     # Numeric settings
-    if not os.getenv("ACP_STDIO_LIMIT") and "stdio_limit" in acp_cfg:
+    if not os.getenv(STDIO_LIMIT_ENV) and "stdio_limit" in acp_cfg:
         updates["acp_stdio_limit"] = int(acp_cfg["stdio_limit"])
-    if not os.getenv("ACP_CONNECT_TIMEOUT") and "connect_timeout" in acp_cfg:
+    if not os.getenv(CONNECT_TIMEOUT_ENV) and "connect_timeout" in acp_cfg:
         updates["acp_connect_timeout"] = float(acp_cfg["connect_timeout"])
 
     if updates:
@@ -249,6 +287,39 @@ def _set_parser_defaults(parser: argparse.ArgumentParser, updates: dict[str, obj
         if isinstance(action, argparse._SubParsersAction):
             for subparser in action.choices.values():
                 _set_parser_defaults(subparser, updates)
+
+
+def _resolve_numeric_settings(parser: argparse.ArgumentParser, opts: argparse.Namespace) -> None:
+    """Fill in ``acp_stdio_limit`` and ``acp_connect_timeout`` after parsing.
+
+    Precedence is CLI flag > environment variable > config file > built-in default.
+    The environment is read here, not while building the parser, so a malformed value
+    becomes a regular parser error and never breaks ``--help``, ``--version`` or sub-commands.
+    CLI values are already validated by their argparse ``type``; config-file values are re-checked here.
+    """
+    settings: tuple[tuple[str, str, str, Callable[[str], float], float], ...] = (
+        ("acp_stdio_limit", STDIO_LIMIT_ENV, "acp.stdio_limit", _positive_int, DEFAULT_STDIO_LIMIT),
+        (
+            "acp_connect_timeout",
+            CONNECT_TIMEOUT_ENV,
+            "acp.connect_timeout",
+            _positive_finite_float,
+            DEFAULT_CONNECT_TIMEOUT,
+        ),
+    )
+    for dest, env_name, config_key, parse, default in settings:
+        value = getattr(opts, dest)
+        if value is None:
+            raw, source = os.getenv(env_name), env_name
+            if not raw:
+                setattr(opts, dest, default)
+                continue
+        else:
+            raw, source = str(value), f"{config_key} (config file)"
+        try:
+            setattr(opts, dest, parse(raw))
+        except argparse.ArgumentTypeError as exc:
+            parser.error(f"{source}: {exc}")
 
 
 def _parse_csv(value: str) -> list[str]:
@@ -420,10 +491,7 @@ def main(args: list[str] | None = None) -> int:
         parser.error("--telegram-token (or TELEGRAM_BOT_TOKEN) is required")
     if not opts.agent_command:
         parser.error("--agent-command (or ACP_AGENT_COMMAND) is required")
-    if opts.acp_stdio_limit <= 0:
-        parser.error("--acp-stdio-limit must be a positive integer")
-    if opts.acp_connect_timeout <= 0:
-        parser.error("--acp-connect-timeout must be a positive number")
+    _resolve_numeric_settings(parser, opts)
     allowed_user_ids, allowed_usernames = _resolve_allowed_users(parser=parser, opts=opts, config_data=config_data)
     schedule_languages = _resolve_schedule_languages(opts=opts, config_data=config_data)
 

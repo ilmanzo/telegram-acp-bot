@@ -42,11 +42,11 @@ The bot entrypoint is `telegram-acp-bot`.
 
 - `--acp-stdio-limit`
   Default: {term}`ACP_STDIO_LIMIT`.
-  Asyncio stdio reader limit in bytes.
+  Asyncio stdio reader limit in bytes. Must be a positive integer.
 
 - `--acp-connect-timeout`
   Default: {term}`ACP_CONNECT_TIMEOUT`.
-  Timeout in seconds for ACP `initialize` + `new_session` handshake.
+  Timeout in seconds for ACP `initialize` + `new_session` handshake. Must be a positive, finite number.
 
 - `-m`, `--activity-mode`
   Default: {term}`ACP_ACTIVITY_MODE`.

@@ -16,6 +16,7 @@ from telegram_acp_bot.scheduled_tasks.models import ScheduledTask, ScheduledTask
 SQLITE_FILE_MODE = 0o600
 TIMESTAMP_TIMEZONE_REQUIRED_ERROR = "timestamp must include an explicit timezone offset"
 TIMESTAMP_AWARE_REQUIRED_ERROR = "timestamp must be timezone-aware"
+TIMESTAMP_OUT_OF_RANGE_ERROR = "timestamp is out of the supported date range"
 MAX_TASK_ATTEMPTS = 3
 """Maximum number of times a task may be started before an interruption marks it `failed`."""
 SCHEMA_VERSION = 1
@@ -49,7 +50,10 @@ def parse_utc_timestamp(value: str) -> datetime:
     parsed = datetime.fromisoformat(normalized)
     if parsed.tzinfo is None:
         raise ValueError(TIMESTAMP_TIMEZONE_REQUIRED_ERROR)
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError:
+        raise ValueError(TIMESTAMP_OUT_OF_RANGE_ERROR) from None
 
 
 def format_utc_timestamp(value: datetime) -> str:

@@ -68,6 +68,8 @@ For short delays, relative time is the preferred path. Requests like “in 30 se
 
 Absolute scheduling is still supported through `run_at`, which must be an ISO timestamp with an explicit timezone offset. That is appropriate for requests such as “at 21:00 UTC” or “tomorrow at 09:00-03:00”.
 
+The MCP tool rejects delays and `run_at` values more than 365 days in the future (`MAX_SCHEDULE_HORIZON` in `telegram_acp_bot.mcp.tools.scheduling`) and timestamps outside the supported date range, so a mistaken huge value fails cleanly instead of being stored.
+
 ## Session Behavior
 
 `prompt_agent` only runs if the chat has an active ACP session when the scheduled time arrives. The implementation intentionally reuses the chat’s current live session rather than trying to resurrect one invisibly. That makes failures easier to understand and avoids hidden magic.

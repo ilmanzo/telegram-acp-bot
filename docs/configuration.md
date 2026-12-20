@@ -102,9 +102,11 @@ ACP_STDIO_LIMIT
   The bot enforces it itself, whatever `agent-client-protocol` version is installed.
   A longer line closes the ACP connection and the prompt fails with an "Agent output exceeded ACP stdio limit" message.
   Increase this if the agent emits very large JSON lines.
+  Must be a positive integer (default `8388608`); anything else, such as `8M`, is rejected at startup with an error naming the variable.
 
 ACP_CONNECT_TIMEOUT
   Timeout in seconds for ACP initialize/new_session handshake.
+  Must be a positive, finite number (default `30`); `0`, negative values, `nan`, `inf` or non-numeric text are rejected at startup with an error naming the variable.
 
 ACP_LOG_LEVEL
   Application log level.

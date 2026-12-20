@@ -2629,6 +2629,14 @@ def test_parse_schedule_time_respects_configured_languages():
     assert TelegramBridge._parse_schedule_time("mañana 9am", languages=("en",)) is None
 
 
+@pytest.mark.parametrize(
+    "spec",
+    ["9999-12-31T23:59:59-05:00", "0001-01-01T00:00:00+05:00", "31 dec 9999 23:59 PST", "jan 1 0001 UTC+14"],
+)
+def test_parse_schedule_time_out_of_range_timestamp_returns_none(spec: str):
+    assert TelegramBridge._parse_schedule_time(spec) is None
+
+
 def test_parse_schedule_time_invalid_returns_none():
     assert TelegramBridge._parse_schedule_time("notvalid") is None
     assert TelegramBridge._parse_schedule_time("10") is None

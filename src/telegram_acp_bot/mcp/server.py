@@ -29,6 +29,7 @@ from telegram_acp_bot.mcp.tools.reactions import (
     telegram_set_message_reaction,
 )
 from telegram_acp_bot.mcp.tools.scheduling import (
+    MAX_SCHEDULE_HORIZON,
     MISSING_SCHEDULED_DB_ERROR,
     MIXED_RUN_AT_AND_DELAY_ERROR,
     NEGATIVE_DELAY_ERROR,
@@ -48,6 +49,7 @@ _load_attachment_bytes = load_attachment_bytes
 
 __all__ = [
     "ALLOW_PATH_ENV",
+    "MAX_SCHEDULE_HORIZON",
     "MISSING_SCHEDULED_DB_ERROR",
     "MIXED_RUN_AT_AND_DELAY_ERROR",
     "NEGATIVE_DELAY_ERROR",

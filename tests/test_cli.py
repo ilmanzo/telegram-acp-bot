@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
+import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -18,6 +20,10 @@ CUSTOM_STDIO_LIMIT = 12_345
 CUSTOM_CONNECT_TIMEOUT = 42.5
 CONFIG_FILE_STDIO_LIMIT = 1024
 CONFIG_FILE_CONNECT_TIMEOUT = 5.0
+CUSTOM_FLAG_STDIO_LIMIT = 77
+DEFAULT_STDIO_LIMIT = 8_388_608
+DEFAULT_CONNECT_TIMEOUT = 30.0
+ARGPARSE_ERROR_EXIT_CODE = 2
 
 
 @pytest.fixture(autouse=True)
@@ -665,3 +671,165 @@ def test_main_rejects_blank_explicit_config_path():
     """Blank explicit --config values fail instead of falling back to discovery."""
     with pytest.raises(SystemExit, match="2"):
         main(["--config", "   "])
+
+
+@pytest.fixture
+def clean_numeric_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("ACP_STDIO_LIMIT", raising=False)
+    monkeypatch.delenv("ACP_CONNECT_TIMEOUT", raising=False)
+
+
+@pytest.mark.parametrize(
+    ("env_name", "value"),
+    [
+        ("ACP_STDIO_LIMIT", "8M"),
+        ("ACP_STDIO_LIMIT", "1.5"),
+        ("ACP_STDIO_LIMIT", "0"),
+        ("ACP_STDIO_LIMIT", "-1"),
+        ("ACP_STDIO_LIMIT", " "),
+        ("ACP_CONNECT_TIMEOUT", "fast"),
+        ("ACP_CONNECT_TIMEOUT", "0"),
+        ("ACP_CONNECT_TIMEOUT", "-3"),
+        ("ACP_CONNECT_TIMEOUT", "nan"),
+        ("ACP_CONNECT_TIMEOUT", "inf"),
+        ("ACP_CONNECT_TIMEOUT", "1e999"),
+    ],
+)
+@pytest.mark.usefixtures("clean_numeric_env")
+def test_main_rejects_invalid_numeric_env(mocker, monkeypatch, capsys, env_name: str, value: str):
+    """Malformed numeric env vars give a clean parser error naming the variable."""
+    mock_polling = mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    monkeypatch.setenv(env_name, value)
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--telegram-token", "TOKEN", "--agent-command", "agent"])
+
+    assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
+    assert env_name in capsys.readouterr().err
+    mock_polling.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--help"],
+        ["--version"],
+        ["register-commands", "--help"],
+        ["register-commands", "--dry-run", "--telegram-token", "T"],
+    ],
+)
+def test_broken_numeric_env_does_not_break_help_version_or_subcommands(
+    monkeypatch, clean_numeric_env, capsys, argv: list[str]
+):
+    monkeypatch.setenv("ACP_STDIO_LIMIT", "8M")
+    monkeypatch.setenv("ACP_CONNECT_TIMEOUT", "fast")
+
+    try:
+        code = main(argv)
+    except SystemExit as exc:
+        code = exc.code
+
+    assert code == 0
+    assert "Traceback" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--acp-stdio-limit", "8M"),
+        ("--acp-stdio-limit", "0"),
+        ("--acp-connect-timeout", "nan"),
+        ("--acp-connect-timeout", "inf"),
+        ("--acp-connect-timeout", "-1"),
+    ],
+)
+def test_main_rejects_invalid_numeric_flag(mocker, capsys, clean_numeric_env, flag: str, value: str):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--telegram-token", "TOKEN", "--agent-command", "agent", flag, value])
+
+    assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
+    assert flag in capsys.readouterr().err
+
+
+def test_main_numeric_env_values_reach_service(mocker, monkeypatch, clean_numeric_env):
+    mock_service = mocker.patch("telegram_acp_bot.AcpAgentService")
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    monkeypatch.setenv("ACP_STDIO_LIMIT", str(CUSTOM_STDIO_LIMIT))
+    monkeypatch.setenv("ACP_CONNECT_TIMEOUT", str(CUSTOM_CONNECT_TIMEOUT))
+
+    assert main(["--telegram-token", "TOKEN", "--agent-command", "agent"]) == 0
+    assert mock_service.call_args.kwargs["stdio_limit"] == CUSTOM_STDIO_LIMIT
+    assert mock_service.call_args.kwargs["connect_timeout"] == CUSTOM_CONNECT_TIMEOUT
+
+
+def test_main_numeric_flag_overrides_env(mocker, monkeypatch, clean_numeric_env):
+    mock_service = mocker.patch("telegram_acp_bot.AcpAgentService")
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    monkeypatch.setenv("ACP_STDIO_LIMIT", "8M")  # never parsed: the flag wins
+
+    assert main(["--telegram-token", "TOKEN", "--agent-command", "agent", "--acp-stdio-limit", "77"]) == 0
+    assert mock_service.call_args.kwargs["stdio_limit"] == CUSTOM_FLAG_STDIO_LIMIT
+
+
+def test_main_ignores_empty_numeric_env(mocker, monkeypatch, clean_numeric_env):
+    mock_service = mocker.patch("telegram_acp_bot.AcpAgentService")
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    monkeypatch.setenv("ACP_STDIO_LIMIT", "")
+    monkeypatch.setenv("ACP_CONNECT_TIMEOUT", "")
+
+    assert main(["--telegram-token", "TOKEN", "--agent-command", "agent"]) == 0
+    assert mock_service.call_args.kwargs["stdio_limit"] == DEFAULT_STDIO_LIMIT
+    assert mock_service.call_args.kwargs["connect_timeout"] == DEFAULT_CONNECT_TIMEOUT
+
+
+def test_main_rejects_non_finite_config_file_connect_timeout(mocker, monkeypatch, tmp_path, capsys, clean_numeric_env):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        '{"telegram": {"bot_token": "T"}, "acp": {"agent_command": "a", "connect_timeout": Infinity}}'
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--config", str(config_path)])
+
+    assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
+    assert "connect_timeout" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["--version"], ["register-commands", "--dry-run"]])
+def test_cli_subprocess_survives_broken_numeric_env(tmp_path: Path, argv: list[str]):
+    """End to end: the console entry point must not traceback on bad numeric env vars."""
+    result = _run_cli_subprocess(
+        tmp_path, argv, ACP_STDIO_LIMIT="8M", ACP_CONNECT_TIMEOUT="fast", TELEGRAM_BOT_TOKEN="T"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("env_name", "value"),
+    [("ACP_STDIO_LIMIT", "8M"), ("ACP_CONNECT_TIMEOUT", "fast"), ("ACP_CONNECT_TIMEOUT", "nan")],
+)
+def test_cli_subprocess_invalid_numeric_env_is_clean_error(tmp_path: Path, env_name: str, value: str):
+    result = _run_cli_subprocess(tmp_path, ["--telegram-token", "T", "--agent-command", "agent"], **{env_name: value})
+
+    assert result.returncode == ARGPARSE_ERROR_EXIT_CODE
+    assert env_name in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def _run_cli_subprocess(tmp_path: Path, argv: list[str], **env: str) -> subprocess.CompletedProcess[str]:
+    base_env = {k: v for k, v in os.environ.items() if not k.startswith(("ACP_", "TELEGRAM_"))}
+    base_env |= {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "xdg"), "TELEGRAM_ALLOWED_USER_IDS": "1"}
+    return subprocess.run(
+        [sys.executable, "-m", "telegram_acp_bot", *argv],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=tmp_path,
+        env=base_env | env,
+        timeout=60,
+    )

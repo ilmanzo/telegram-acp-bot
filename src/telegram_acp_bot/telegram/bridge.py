@@ -428,17 +428,20 @@ class TelegramBridge:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?", normalized_spec):
             return None
 
-        parsed_natural_time = dateparser.parse(
-            normalized_spec,
-            languages=list(languages),
-            settings={
-                "RETURN_AS_TIMEZONE_AWARE": True,
-                "TIMEZONE": "UTC",
-                "TO_TIMEZONE": "UTC",
-                "PREFER_DATES_FROM": "future",
-                "RELATIVE_BASE": utc_now(),
-            },
-        )
+        try:
+            parsed_natural_time = dateparser.parse(
+                normalized_spec,
+                languages=list(languages),
+                settings={
+                    "RETURN_AS_TIMEZONE_AWARE": True,
+                    "TIMEZONE": "UTC",
+                    "TO_TIMEZONE": "UTC",
+                    "PREFER_DATES_FROM": "future",
+                    "RELATIVE_BASE": utc_now(),
+                },
+            )
+        except OverflowError:
+            return None
         return None if parsed_natural_time is None else parsed_natural_time.astimezone(UTC)
 
     @staticmethod
