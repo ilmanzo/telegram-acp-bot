@@ -21,11 +21,12 @@ from telegram_acp_bot.acp.models import (
     PromptImage,
     ResumableSession,
 )
+from telegram_acp_bot.core.conversation import ConversationKey
 
 
 @dataclass(slots=True, frozen=True)
 class _PromptInput:
-    chat_id: int
+    key: ConversationKey
     text: str
     images: tuple[PromptImage, ...]
     files: tuple[PromptFile, ...]
@@ -77,7 +78,7 @@ class _VerboseActivityMessage:
 class _QueuedVerboseBlock:
     """Latest queued in-progress block waiting for the next coalesced flush."""
 
-    chat_id: int
+    key: ConversationKey
     slot_key: str
     block: AgentActivityBlock
 
@@ -89,41 +90,41 @@ class ChatRequiredError(ValueError):
 class AgentService(Protocol):
     """Minimal protocol for the agent service consumed by `TelegramBridge`."""
 
-    async def new_session(self, *, chat_id: int, workspace: Path) -> str: ...
+    async def new_session(self, *, key: ConversationKey, workspace: Path) -> str: ...
 
-    async def load_session(self, *, chat_id: int, session_id: str, workspace: Path) -> str: ...
+    async def load_session(self, *, key: ConversationKey, session_id: str, workspace: Path) -> str: ...
 
     async def list_resumable_sessions(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         workspace: Path | None = None,
     ) -> tuple[ResumableSession, ...] | None: ...
 
     async def prompt(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         text: str,
         images: tuple[PromptImage, ...] = (),
         files: tuple[PromptFile, ...] = (),
     ) -> AgentReply | None: ...
 
-    def get_workspace(self, *, chat_id: int) -> Path | None: ...
+    def get_workspace(self, *, key: ConversationKey) -> Path | None: ...
 
-    def supports_session_loading(self, *, chat_id: int) -> bool | None: ...
+    def supports_session_loading(self, *, key: ConversationKey) -> bool | None: ...
 
-    async def cancel(self, *, chat_id: int) -> bool: ...
+    async def cancel(self, *, key: ConversationKey) -> bool: ...
 
-    async def stop(self, *, chat_id: int) -> bool: ...
+    async def stop(self, *, key: ConversationKey) -> bool: ...
 
-    async def clear(self, *, chat_id: int) -> bool: ...
+    async def clear(self, *, key: ConversationKey) -> bool: ...
 
-    def get_permission_policy(self, *, chat_id: int) -> PermissionPolicy | None: ...
+    def get_permission_policy(self, *, key: ConversationKey) -> PermissionPolicy | None: ...
 
-    async def set_session_permission_mode(self, *, chat_id: int, mode: PermissionMode) -> bool: ...
+    async def set_session_permission_mode(self, *, key: ConversationKey, mode: PermissionMode) -> bool: ...
 
-    async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool) -> bool: ...
+    async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool) -> bool: ...
 
     def set_permission_request_handler(
         self,
@@ -132,13 +133,13 @@ class AgentService(Protocol):
 
     def set_activity_event_handler(
         self,
-        handler: Callable[[int, AgentActivityBlock], Awaitable[None]] | None,
+        handler: Callable[[ConversationKey, AgentActivityBlock], Awaitable[None]] | None,
     ) -> None: ...
 
     async def respond_permission_request(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         request_id: str,
         action: PermissionDecisionAction,
     ) -> bool: ...

@@ -1,7 +1,7 @@
 """Sender: Markdown rendering, chunking and delivery of messages and attachments to Telegram.
 
 Every outbound path goes through one of two *targets*: replying to an incoming
-`Message` or sending to a chat with `Bot`. Both expose the same three operations
+`Message` or sending to a conversation (chat or forum topic) with `Bot`. Both expose the same three operations
 (text, photo, document), so rendering, chunking, entity fallback and attachment
 fallback exist once.
 """
@@ -16,11 +16,13 @@ from io import BytesIO
 from typing import Any, Protocol
 
 from telegram import Bot, InlineKeyboardMarkup, InputFile, Message, MessageEntity
+from telegram.constants import ChatAction
 from telegram.error import BadRequest, TelegramError
 from telegramify_markdown import MessageEntity as MarkdownMessageEntity
 from telegramify_markdown import convert, split_entities, utf16_len
 
 from telegram_acp_bot.acp.models import AgentReply, FilePayload, ImagePayload
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.telegram.constants import TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
 
 logger = logging.getLogger(__name__)
@@ -76,16 +78,21 @@ class _ReplyTarget:
 
 @dataclass(frozen=True)
 class _ChatTarget:
-    """Send to a chat (`Bot.send_*`), optionally anchored to an earlier message."""
+    """Send to a conversation (`Bot.send_*`), optionally anchored to an earlier message.
+
+    Unlike `Message.reply_*`, `Bot.send_*` does not infer the forum topic, so it is always passed explicitly.
+    """
 
     bot: Bot
-    chat_id: int
+    key: ConversationKey
     reply_to_message_id: int | None = None
 
     def _reply_kwargs(self) -> dict[str, Any]:
-        if self.reply_to_message_id is None:
-            return {}
-        return {"reply_to_message_id": self.reply_to_message_id, "allow_sending_without_reply": True}
+        kwargs = Sender.thread_kwargs(self.key)
+        if self.reply_to_message_id is not None:
+            kwargs["reply_to_message_id"] = self.reply_to_message_id
+            kwargs["allow_sending_without_reply"] = True
+        return kwargs
 
     async def text(
         self,
@@ -97,13 +104,13 @@ class _ChatTarget:
         kwargs = self._reply_kwargs()
         if entities is not None:
             kwargs["entities"] = entities
-        return await self.bot.send_message(chat_id=self.chat_id, text=text, reply_markup=reply_markup, **kwargs)
+        return await self.bot.send_message(chat_id=self.key.chat_id, text=text, reply_markup=reply_markup, **kwargs)
 
     async def photo(self, input_file: InputFile) -> object:
-        return await self.bot.send_photo(chat_id=self.chat_id, photo=input_file, **self._reply_kwargs())
+        return await self.bot.send_photo(chat_id=self.key.chat_id, photo=input_file, **self._reply_kwargs())
 
     async def document(self, input_file: InputFile) -> object:
-        return await self.bot.send_document(chat_id=self.chat_id, document=input_file, **self._reply_kwargs())
+        return await self.bot.send_document(chat_id=self.key.chat_id, document=input_file, **self._reply_kwargs())
 
 
 class Sender:
@@ -115,9 +122,22 @@ class Sender:
         return _ReplyTarget(message)
 
     @staticmethod
-    def chat(bot: Bot, chat_id: int, *, reply_to_message_id: int | None = None) -> SendTarget:
-        """Target that sends to `chat_id`, replying to `reply_to_message_id` when given."""
-        return _ChatTarget(bot, chat_id, reply_to_message_id)
+    def chat(bot: Bot, key: ConversationKey, *, reply_to_message_id: int | None = None) -> SendTarget:
+        """Target that sends to the conversation `key`, replying to `reply_to_message_id` when given."""
+        return _ChatTarget(bot, key, reply_to_message_id)
+
+    @staticmethod
+    def thread_kwargs(key: ConversationKey) -> dict[str, Any]:
+        """`Bot.send_*` keyword arguments that route a message into the forum topic of `key`.
+
+        Empty outside topics, so private chats are called exactly as before.
+        """
+        return {} if key.thread_id is None else {"message_thread_id": key.thread_id}
+
+    @staticmethod
+    async def send_typing(bot: Bot, key: ConversationKey) -> None:
+        """Show the *typing* chat action in the conversation `key`."""
+        await bot.send_chat_action(chat_id=key.chat_id, action=ChatAction.TYPING, **Sender.thread_kwargs(key))
 
     # -- rendering -------------------------------------------------------
 
@@ -234,14 +254,14 @@ class Sender:
     async def send_markdown_to_chat(
         *,
         bot: Bot,
-        chat_id: int,
+        key: ConversationKey,
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
         reply_to_message_id: int | None = None,
     ) -> Message | None:
-        """Send Markdown `text` to a chat. Returns the first sent message."""
+        """Send Markdown `text` to a conversation. Returns the first sent message."""
         return await Sender.send_markdown(
-            Sender.chat(bot, chat_id, reply_to_message_id=reply_to_message_id),
+            Sender.chat(bot, key, reply_to_message_id=reply_to_message_id),
             text,
             reply_markup=reply_markup,
         )
@@ -250,14 +270,14 @@ class Sender:
     async def send_rendered_chunks_to_chat(
         *,
         bot: Bot,
-        chat_id: int,
+        key: ConversationKey,
         chunks: list[RenderedChunk],
         reply_markup: InlineKeyboardMarkup | None = None,
         reply_to_message_id: int | None = None,
     ) -> Message | None:
-        """Send already rendered chunks to a chat. Returns the first sent message."""
+        """Send already rendered chunks to a conversation. Returns the first sent message."""
         return await Sender.send_chunks(
-            Sender.chat(bot, chat_id, reply_to_message_id=reply_to_message_id),
+            Sender.chat(bot, key, reply_to_message_id=reply_to_message_id),
             chunks,
             reply_markup=reply_markup,
         )

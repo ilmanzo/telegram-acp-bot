@@ -3,6 +3,7 @@ from __future__ import annotations
 # ruff: noqa: F403, F405, I001
 
 from tests.acp.support import *
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.core.workspace_roots import WorkspaceNotAllowedError
 
 
@@ -50,34 +51,34 @@ def outside(tmp_path: Path) -> Path:
 
 async def test_new_session_inside_root_creates_workspace(root: Path):
     harness = Harness([root])
-    await harness.service.new_session(chat_id=1, workspace=root / "a" / "b")
+    await harness.service.new_session(key=ConversationKey(1), workspace=root / "a" / "b")
     assert (root / "a" / "b").is_dir()
     assert harness.connection.cwd == str(root / "a" / "b")
 
 
 async def test_new_session_at_root_itself_is_allowed(root: Path):
     harness = Harness([root])
-    await harness.service.new_session(chat_id=1, workspace=root)
+    await harness.service.new_session(key=ConversationKey(1), workspace=root)
     assert harness.connection.cwd == str(root)
 
 
 async def test_new_session_without_roots_is_unrestricted(outside: Path):
     harness = Harness(None)
-    await harness.service.new_session(chat_id=1, workspace=outside / "x")
+    await harness.service.new_session(key=ConversationKey(1), workspace=outside / "x")
     assert (outside / "x").is_dir()
 
 
 async def test_new_session_filesystem_root_is_rejected(root: Path):
     harness = Harness([root])
     with pytest.raises(WorkspaceNotAllowedError):
-        await harness.service.new_session(chat_id=1, workspace=Path("/"))
+        await harness.service.new_session(key=ConversationKey(1), workspace=Path("/"))
     assert harness.spawned == 0
 
 
 async def test_new_session_dotdot_escape_is_rejected_and_creates_nothing(root: Path, tmp_path: Path):
     harness = Harness([root])
     with pytest.raises(WorkspaceNotAllowedError):
-        await harness.service.new_session(chat_id=1, workspace=root / ".." / "escaped" / "deep")
+        await harness.service.new_session(key=ConversationKey(1), workspace=root / ".." / "escaped" / "deep")
     assert not (tmp_path / "escaped").exists()
     assert harness.spawned == 0
 
@@ -85,7 +86,7 @@ async def test_new_session_dotdot_escape_is_rejected_and_creates_nothing(root: P
 async def test_new_session_sibling_with_prefix_is_rejected(tmp_path: Path, root: Path):
     harness = Harness([root])
     with pytest.raises(WorkspaceNotAllowedError):
-        await harness.service.new_session(chat_id=1, workspace=tmp_path / "workshop" / "x")
+        await harness.service.new_session(key=ConversationKey(1), workspace=tmp_path / "workshop" / "x")
     assert not (tmp_path / "workshop").exists()
 
 
@@ -93,7 +94,7 @@ async def test_new_session_symlink_escape_is_rejected_and_creates_nothing(root: 
     (root / "link").symlink_to(outside)
     harness = Harness([root])
     with pytest.raises(WorkspaceNotAllowedError):
-        await harness.service.new_session(chat_id=1, workspace=root / "link" / "newdir")
+        await harness.service.new_session(key=ConversationKey(1), workspace=root / "link" / "newdir")
     assert list(outside.iterdir()) == []
     assert harness.spawned == 0
 
@@ -103,7 +104,7 @@ async def test_new_session_file_outside_root_reports_root_violation_not_file(roo
     target.write_text("x")
     harness = Harness([root])
     with pytest.raises(WorkspaceNotAllowedError):
-        await harness.service.new_session(chat_id=1, workspace=target)
+        await harness.service.new_session(key=ConversationKey(1), workspace=target)
 
 
 async def test_new_session_file_inside_root_is_still_rejected(root: Path):
@@ -111,7 +112,7 @@ async def test_new_session_file_inside_root_is_still_rejected(root: Path):
     target.write_text("x")
     harness = Harness([root])
     with pytest.raises(ValueError) as exc_info:
-        await harness.service.new_session(chat_id=1, workspace=target)
+        await harness.service.new_session(key=ConversationKey(1), workspace=target)
     assert not isinstance(exc_info.value, WorkspaceNotAllowedError)
 
 
@@ -128,27 +129,27 @@ async def test_new_session_detects_symlink_swapped_in_during_mkdir(
 
     monkeypatch.setattr(Path, "mkdir", swapping_mkdir)
     with pytest.raises(WorkspaceNotAllowedError):
-        await harness.service.new_session(chat_id=1, workspace=target)
+        await harness.service.new_session(key=ConversationKey(1), workspace=target)
     assert harness.spawned == 0
 
 
 async def test_load_session_outside_root_is_rejected(root: Path, outside: Path):
     harness = Harness([root])
     with pytest.raises(WorkspaceNotAllowedError):
-        await harness.service.load_session(chat_id=1, session_id="s1", workspace=outside / "stored")
+        await harness.service.load_session(key=ConversationKey(1), session_id="s1", workspace=outside / "stored")
     assert not (outside / "stored").exists()
     assert harness.spawned == 0
 
 
 async def test_load_session_inside_root_works(root: Path):
     harness = Harness([root])
-    assert await harness.service.load_session(chat_id=1, session_id="s1", workspace=root / "p") == "s1"
+    assert await harness.service.load_session(key=ConversationKey(1), session_id="s1", workspace=root / "p") == "s1"
 
 
 async def test_list_resumable_with_workspace_outside_root_is_rejected(root: Path, outside: Path):
     harness = Harness([root])
     with pytest.raises(WorkspaceNotAllowedError):
-        await harness.service.list_resumable_sessions(chat_id=1, workspace=outside)
+        await harness.service.list_resumable_sessions(key=ConversationKey(1), workspace=outside)
     assert harness.spawned == 0
     assert harness.connection.list_calls == []
 
@@ -161,7 +162,7 @@ async def test_list_resumable_hides_sessions_stored_outside_roots(root: Path, ou
         SessionInfo(session_id="root-of-all", cwd="/", title="fs", updated_at="2026-03-04T12:00:00Z"),
     ]
     harness = Harness([root], listed=listed)
-    sessions = await harness.service.list_resumable_sessions(chat_id=1)
+    sessions = await harness.service.list_resumable_sessions(key=ConversationKey(1))
     assert sessions is not None
     assert [item.session_id for item in sessions] == ["in"]
 
@@ -169,7 +170,7 @@ async def test_list_resumable_hides_sessions_stored_outside_roots(root: Path, ou
 async def test_list_resumable_without_roots_keeps_every_session(outside: Path):
     listed = [SessionInfo(session_id="out", cwd=str(outside), title="out", updated_at="2026-03-03T12:00:00Z")]
     harness = Harness(None, listed=listed)
-    sessions = await harness.service.list_resumable_sessions(chat_id=1)
+    sessions = await harness.service.list_resumable_sessions(key=ConversationKey(1))
     assert sessions is not None
     assert [item.session_id for item in sessions] == ["out"]
 

@@ -17,18 +17,44 @@ flowchart LR
     B --> AG[AgentService]
 ```
 
+(conversation-key)=
+## Conversations: `ConversationKey` (`core/conversation.py`)
+
+Everything that used to be keyed by `chat_id` is keyed by a frozen `ConversationKey(chat_id, thread_id)`: live ACP sessions, the `SessionRegistry`, per-session locks, permission requests, the prompt queue and its locks, activity state (compact status message, verbose streams), the `/mode` choice, the `/resume` picker and implicit-start locks. `thread_id` is the Telegram `message_thread_id` of a **forum topic**, and `None` for a private chat, a group without topics and the *General* topic of a forum.
+
+How a key is built (`TelegramBridge._key`, `_key_from_update_or_query`):
+
+- The thread id is used **only when `message.is_topic_message` is true**. In an ordinary group Telegram also sets `message_thread_id` on replies, as the id of the first message of a reply chain; that is not a topic and must not split the session. This is the same test python-telegram-bot applies in `Message.reply_*` when it picks the thread to answer in.
+- For a callback query the key comes from the message the button is attached to, so a button only works in the conversation it was sent to.
+
+How outgoing messages reach the right topic:
+
+- `Message.reply_*` already answers in the topic of the incoming message (PTB 22), so `Sender.reply_to` needs nothing.
+- `Bot.send_*` does not infer anything. All of those calls go through `Sender.chat(bot, key, ...)`, `Sender.thread_kwargs(key)` or `Sender.send_typing`, which add `message_thread_id` when the key has one and nothing otherwise, so private chats are called exactly as before. Edits and deletions address a message by id and need no thread.
+
+Where else the key travels:
+
+| Place | What it carries |
+| --- | --- |
+| `AgentService` (`acp/service.py`) | every method takes `key`; `PermissionRequest.key` |
+| MCP state file | `sessions` (`session_id -> chat_id`, unchanged) plus `threads` (`session_id -> message_thread_id`, only for topics). A file without `threads` loads as "no topics". |
+| Scheduled tasks | nullable `message_thread_id` column (schema version 2, added in place by `ScheduledTaskStore.initialize`; old rows keep `NULL`). `/scheduled`, cancel, binding of unanchored tasks and the "no prompt from a prompt" rule are per conversation; the task cap stays **per chat**. |
+| Logging | `thread_id` next to `chat_id`; `bind_log_context(key=key)` sets both. |
+
+Authorization is not part of the key: `TelegramBridge._require_access` checks the *user* against the allowlist for every command, message and callback. In a group a refused user gets no reply at all.
+
 ## `Sender` (`telegram/sender.py`)
 
 Renders Markdown into Telegram entities, splits it to the 4096 UTF-16 unit limit, and delivers text, images and files. Every outbound path goes through a *target* that exposes the same three operations (text, photo, document):
 
 - `Sender.reply_to(message)` replies to an incoming message (`Message.reply_*`).
-- `Sender.chat(bot, chat_id, reply_to_message_id=None)` sends to a chat (`Bot.send_*`), optionally anchored to an earlier message.
+- `Sender.chat(bot, key, reply_to_message_id=None)` sends to a conversation (`Bot.send_*`, with the topic of `key`), optionally anchored to an earlier message.
 
 Chunking, the entities-then-plain-text retry, the photo-then-document fallback and "`reply_markup` only on the first chunk" are implemented once in `Sender.send_chunks`, `Sender.send_image` and `Sender.send_file`, and work for both targets. Editing helpers (`edit_markdown_in_chat`, `edit_rendered_chunk_in_chat`) live here too. `Sender` is stateless.
 
 ## `PromptQueue` (`telegram/prompt_queue.py`)
 
-Serializes prompts per chat: one lock per chat and a single queue slot. A prompt that arrives while the lock is held waits in the slot, and a newer prompt replaces it (the replaced prompt's notice is marked as replaced).
+Serializes prompts per conversation: one lock per `ConversationKey` and a single queue slot, so two topics of a group run at the same time. A prompt that arrives while the lock is held waits in the slot, and a newer prompt replaces it (the replaced prompt's notice is marked as replaced).
 
 Whoever holds the chat lock must run the queued prompt. Lock holders that do not drain the queue themselves (a scheduled prompt, a failed prompt) call `PromptQueue.schedule_drain` after releasing the lock, so a queued prompt is never stranded. If running a dequeued prompt fails, `PromptQueue.restore` puts it back unless a newer prompt took the slot.
 
@@ -36,7 +62,7 @@ The queue is policy-free about Telegram: the bridge injects `run` (execute a pro
 
 ## Activity handlers (`telegram/activity.py`)
 
-One handler per activity mode (`normal`, `compact`, `verbose`) decides how agent activity is shown. Each handler owns its per-chat state: the compact handler holds the status message id, label, lock and animation task; the verbose handler holds its stream messages and queues. The bridge only calls the handler interface (`on_activity_event`, `on_permission_request`, `finalize_reply`, `handle_empty_reply`, `clear_chat_state`).
+One handler per activity mode (`normal`, `compact`, `verbose`) decides how agent activity is shown. Each handler owns its per-conversation state: the compact handler holds the status message id, label, lock and animation task; the verbose handler holds its stream messages and queues. The bridge only calls the handler interface (`on_activity_event`, `on_permission_request`, `finalize_reply`, `handle_empty_reply`, `clear_chat_state`, which all take the conversation key).
 
 ## Where does new code go?
 

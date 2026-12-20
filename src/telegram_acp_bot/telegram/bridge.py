@@ -24,7 +24,7 @@ from telegram import (
     Message,
     Update,
 )
-from telegram.constants import ChatAction, ParseMode
+from telegram.constants import ChatType, ParseMode
 from telegram.error import TelegramError
 from telegram.ext import (
     Application,
@@ -46,6 +46,7 @@ from telegram_acp_bot.acp.models import (
     PromptImage,
     ResumableSession,
 )
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.logging_context import bind_log_context, log_text_preview
 from telegram_acp_bot.scheduled_tasks import (
     ScheduledTask,
@@ -128,11 +129,11 @@ class TelegramBridge:
         self._scheduled_task_store = scheduled_task_store
         self._app: Application | None = None
         self._restart_requested = False
-        self._activity_mode_by_chat: dict[int, ActivityMode] = {}
-        self._implicit_start_locks_by_chat: dict[int, asyncio.Lock] = {}
-        self._pending_resume_choices_by_chat: dict[int, _PendingResumeChoices] = {}
+        self._activity_mode_by_key: dict[ConversationKey, ActivityMode] = {}
+        self._implicit_start_locks_by_key: dict[ConversationKey, asyncio.Lock] = {}
+        self._pending_resume_choices_by_key: dict[ConversationKey, _PendingResumeChoices] = {}
         self._prompt_queue = PromptQueue(run=self._drain_prompt_queue, clear_notice=self._clear_busy_button)
-        self._suppressed_activity_chats: set[int] = set()
+        self._suppressed_activity_keys: set[ConversationKey] = set()
         self._activity_handlers: dict[ActivityMode, _ActivityModeHandler] = {
             "normal": _NormalActivityModeHandler(self),
             "compact": _CompactActivityModeHandler(self),
@@ -194,31 +195,31 @@ class TelegramBridge:
     async def mode(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_access(update):
             return
-        chat_id = self._chat_id(update)
+        key = self._key(update)
         args = self._context_args(context)
         if not args:
             await self._reply(
                 update,
-                f"Current activity mode: `{self._activity_mode(chat_id=chat_id)}`\nUsage: `/mode {ACTIVITY_MODE_HELP}`",
+                f"Current activity mode: `{self._activity_mode(key=key)}`\nUsage: `/mode {ACTIVITY_MODE_HELP}`",
             )
             return
         if len(args) != 1 or args[0] not in ACTIVITY_MODE_CHOICES:
             await self._reply(update, f"Usage: `/mode {ACTIVITY_MODE_HELP}`")
             return
         mode = cast(ActivityMode, args[0])
-        await self._set_activity_mode(chat_id=chat_id, mode=mode)
+        await self._set_activity_mode(key=key, mode=mode)
         await self._reply(update, f"Activity mode set to `{mode}`.")
 
     async def new_session(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_access(update):
             return
 
-        chat_id = self._chat_id(update)
+        key = self._key(update)
         workspace = self._workspace_from_args(self._context_args(context))
         workspace_was_missing = not workspace.exists()
         started = await self._start_session(
             update=update,
-            chat_id=chat_id,
+            key=key,
             workspace=workspace,
             invalid_workspace_label="Invalid workspace",
         )
@@ -234,17 +235,17 @@ class TelegramBridge:
         if not await self._require_access(update):
             return
 
-        chat_id = self._chat_id(update)
+        key = self._key(update)
         parsed_args = self._parse_resume_args(self._context_args(context))
         if parsed_args is None:
             await self._reply(update, "Usage: /resume, /resume N, or /resume [workspace]")
             return
-        candidates = await self._list_candidates(update=update, chat_id=chat_id, workspace=parsed_args.workspace)
+        candidates = await self._list_candidates(update=update, key=key, workspace=parsed_args.workspace)
         if candidates is None:
             return
 
         if parsed_args.workspace is not None:
-            await self._resume_candidate(update=update, chat_id=chat_id, candidate=candidates[0])
+            await self._resume_candidate(update=update, key=key, candidate=candidates[0])
             return
 
         if parsed_args.resume_index is not None:
@@ -254,22 +255,23 @@ class TelegramBridge:
                     f"Invalid resume index `{parsed_args.resume_index}`. Choose 0..{len(candidates) - 1}.",
                 )
                 return
-            await self._resume_candidate(update=update, chat_id=chat_id, candidate=candidates[parsed_args.resume_index])
+            await self._resume_candidate(update=update, key=key, candidate=candidates[parsed_args.resume_index])
             return
 
         if self._app is None:
-            await self._resume_candidate(update=update, chat_id=chat_id, candidate=candidates[0])
+            await self._resume_candidate(update=update, key=key, candidate=candidates[0])
             return
 
         pending = _PendingResumeChoices(candidates=candidates)
-        self._pending_resume_choices_by_chat[chat_id] = pending
+        self._pending_resume_choices_by_key[key] = pending
         keyboard = self._resume_keyboard(pending=pending)
         message = "Pick a session to resume:"
         await self._app.bot.send_message(
-            chat_id=chat_id,
+            chat_id=key.chat_id,
             text=message,
             reply_markup=keyboard,
             parse_mode=ParseMode.MARKDOWN,
+            **Sender.thread_kwargs(key),
         )
 
     async def session(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -277,7 +279,7 @@ class TelegramBridge:
         if not await self._require_access(update):
             return
 
-        workspace = self._agent_service.get_workspace(chat_id=self._chat_id(update))
+        workspace = self._agent_service.get_workspace(key=self._key(update))
         if workspace is None:
             await self._reply(update, "No active session. Use /new first.")
             return
@@ -292,8 +294,8 @@ class TelegramBridge:
             await self._reply(update, "Scheduled tasks are unavailable.")
             return
 
-        chat_id = self._chat_id(update)
-        tasks = await self._list_visible_scheduled_tasks(chat_id=chat_id)
+        key = self._key(update)
+        tasks = await self._list_visible_scheduled_tasks(key=key)
         text = self._format_scheduled_tasks_text(tasks=tasks)
         keyboard = self._scheduled_keyboard(tasks=tasks)
         if update.message is None:
@@ -309,7 +311,7 @@ class TelegramBridge:
             await self._reply_message(message, "Scheduled tasks are unavailable.")
             return
 
-        chat_id = self._chat_id(update)
+        key = self._key(update)
         parsed_command = self._parse_schedule_command(update=update, context=context)
         if parsed_command is None:
             await self._reply_message(message, SCHEDULE_COMMAND_USAGE)
@@ -331,13 +333,14 @@ class TelegramBridge:
             return
         anchor_message_id = message.message_id
 
-        session_context = self._active_session_context(chat_id=chat_id)
+        session_context = self._active_session_context(key=key)
         session_id = None if session_context is None else session_context[0]
 
         try:
             task = await asyncio.to_thread(
                 self._scheduled_task_store.create_task,
-                chat_id=chat_id,
+                chat_id=key.chat_id,
+                message_thread_id=key.thread_id,
                 session_id=session_id,
                 anchor_message_id=anchor_message_id,
                 mode="prompt_agent",
@@ -348,7 +351,7 @@ class TelegramBridge:
             await self._reply_message(message, f"Could not schedule: {exc}.")
             return
         except Exception:
-            logger.exception("Failed to create scheduled task for chat %s", chat_id)
+            logger.exception("Failed to create scheduled task for conversation %s", key)
             await self._reply_message(message, "Could not save scheduled task.")
             return
 
@@ -454,7 +457,7 @@ class TelegramBridge:
         if not await self._require_access(update):
             return
 
-        cancelled = await self._agent_service.cancel(chat_id=self._chat_id(update))
+        cancelled = await self._agent_service.cancel(key=self._key(update))
         if cancelled:
             await self._reply(update, "Cancelled current operation.")
             return
@@ -465,7 +468,7 @@ class TelegramBridge:
         if not await self._require_access(update):
             return
 
-        stopped = await self._agent_service.stop(chat_id=self._chat_id(update))
+        stopped = await self._agent_service.stop(key=self._key(update))
         if stopped:
             await self._reply(update, "Stopped current session.")
             return
@@ -476,7 +479,7 @@ class TelegramBridge:
         if not await self._require_access(update):
             return
 
-        cleared = await self._agent_service.clear(chat_id=self._chat_id(update))
+        cleared = await self._agent_service.clear(key=self._key(update))
         if cleared:
             await self._reply(update, "Cleared current session.")
             return
@@ -486,7 +489,7 @@ class TelegramBridge:
         if not await self._require_access(update):
             return
 
-        chat_id = self._chat_id(update)
+        key = self._key(update)
         parsed_args = self._parse_restart_args(self._context_args(context))
         if parsed_args is None:
             await self._reply(update, "Usage: /restart or /restart N [workspace]")
@@ -497,23 +500,23 @@ class TelegramBridge:
         if parsed_args.resume_index is not None:
             await self._restart_with_index(
                 update=update,
-                chat_id=chat_id,
+                key=key,
                 resume_index=parsed_args.resume_index,
                 workspace=parsed_args.workspace,
             )
             return
 
-        await self._restart_process(update=update, chat_id=chat_id)
+        await self._restart_process(update=update, key=key)
 
     async def _restart_with_index(
         self,
         *,
         update: Update,
-        chat_id: int,
+        key: ConversationKey,
         resume_index: int,
         workspace: Path | None,
     ) -> None:
-        candidates = await self._list_candidates(update=update, chat_id=chat_id, workspace=workspace)
+        candidates = await self._list_candidates(update=update, key=key, workspace=workspace)
         if candidates is None:
             return
         if resume_index < 0 or resume_index >= len(candidates):
@@ -524,7 +527,7 @@ class TelegramBridge:
             return
         await self._resume_candidate(
             update=update,
-            chat_id=chat_id,
+            key=key,
             candidate=candidates[resume_index],
             success_label="Session resumed",
         )
@@ -533,13 +536,13 @@ class TelegramBridge:
         self,
         *,
         update: Update,
-        chat_id: int,
+        key: ConversationKey,
         workspace: Path | None,
     ) -> tuple[ResumableSession, ...] | None:
         """List resumable sessions, or reply why there are none and return `None`."""
         try:
             candidates = await self._agent_service.list_resumable_sessions(
-                chat_id=chat_id,
+                key=key,
                 workspace=workspace,
             )
         except Exception as exc:  # noqa: BLE001
@@ -553,11 +556,11 @@ class TelegramBridge:
             return None
         return candidates
 
-    async def _restart_process(self, *, update: Update, chat_id: int) -> None:
+    async def _restart_process(self, *, update: Update, key: ConversationKey) -> None:
         if self._app is None:
             await self._reply(update, "Restart is unavailable: application is not running.")
             return
-        active_session = self._active_session_context(chat_id=chat_id)
+        active_session = self._active_session_context(key=key)
         if active_session is None:
             await self._reply(update, "No active session. Use /new first.")
             return
@@ -572,18 +575,18 @@ class TelegramBridge:
 
         keyboard = self._permission_keyboard(request)
         message = TelegramBridge._format_permission_request_text(request.tool_title)
-        await self._activity_handler(chat_id=request.chat_id).on_permission_request(
+        await self._activity_handler(key=request.key).on_permission_request(
             request=request,
             message=message,
             keyboard=keyboard,
         )
 
-    async def on_activity_event(self, chat_id: int, block: AgentActivityBlock) -> None:
+    async def on_activity_event(self, key: ConversationKey, block: AgentActivityBlock) -> None:
         if self._app is None:
             return
-        if chat_id in self._suppressed_activity_chats:
+        if key in self._suppressed_activity_keys:
             return
-        await self._activity_handler(chat_id=chat_id).on_activity_event(chat_id=chat_id, block=block)
+        await self._activity_handler(key=key).on_activity_event(key=key, block=block)
 
     async def execute_scheduled_task(self, task: ScheduledTask) -> None:
         """Execute one due scheduled task in the current bot runtime."""
@@ -627,24 +630,20 @@ class TelegramBridge:
                 await query.answer("Invalid action.")
                 return
 
-            chat = update.effective_chat
-            chat_id = chat.id if chat is not None else None
-            query_message = getattr(query, "message", None)
-            if chat_id is None and query_message is not None:
-                chat_id = query_message.chat.id
-            if chat_id is None:
+            key = self._key_from_update_or_query(update=update, query=query)
+            if key is None:
                 await query.answer("Missing chat.")
                 return
 
-            with bind_log_context(chat_id=chat_id):
+            with bind_log_context(key=key):
                 logger.info("Permission callback received: %s", data)
                 accepted = await self._agent_service.respond_permission_request(
-                    chat_id=chat_id,
+                    key=key,
                     request_id=request_id,
                     action=cast(PermissionDecisionAction, raw_action),
                 )
                 if not accepted:
-                    logger.warning("Permission callback rejected: request_id=%s chat_id=%s", request_id, chat_id)
+                    logger.warning("Permission callback rejected: request_id=%s key=%s", request_id, key)
                     await query.answer("Request expired.")
                     return
 
@@ -667,24 +666,24 @@ class TelegramBridge:
         selection = await self._resolve_resume_selection(update=update, query=query)
         if selection is None:
             return
-        chat_id, pending, candidate = selection
+        key, pending, candidate = selection
 
         try:
-            with bind_log_context(chat_id=chat_id, session_id=candidate.session_id):
+            with bind_log_context(key=key, session_id=candidate.session_id):
                 session_id = await self._agent_service.load_session(
-                    chat_id=chat_id,
+                    key=key,
                     session_id=candidate.session_id,
                     workspace=candidate.workspace,
                 )
         except Exception as exc:
-            with bind_log_context(chat_id=chat_id, session_id=candidate.session_id):
+            with bind_log_context(key=key, session_id=candidate.session_id):
                 logger.exception(
-                    "Resume failed for chat_id=%s session_id=%s workspace=%s",
-                    chat_id,
+                    "Resume failed for key=%s session_id=%s workspace=%s",
+                    key,
                     candidate.session_id,
                     candidate.workspace,
                 )
-            self._pending_resume_choices_by_chat.setdefault(chat_id, pending)
+            self._pending_resume_choices_by_key.setdefault(key, pending)
             await query.answer("Failed to resume.")
             await self._reply(update, f"Failed to resume session `{candidate.session_id}`: {exc}")
             return
@@ -714,22 +713,29 @@ class TelegramBridge:
             await query.answer("Invalid action.")
             return
         action, task_id = parsed
-        chat_id = self._chat_id_from_update_or_query(update=update, query=query)
-        if chat_id is None:
+        key = self._key_from_update_or_query(update=update, query=query)
+        if key is None:
             await query.answer("Missing chat.")
             return
 
         if action == "cancel_all":
             cancelled = await asyncio.to_thread(
-                self._scheduled_task_store.cancel_pending_tasks_for_chat, chat_id=chat_id
+                self._scheduled_task_store.cancel_pending_tasks_for_chat,
+                chat_id=key.chat_id,
+                message_thread_id=key.thread_id,
             )
             await query.answer("No pending tasks." if cancelled == 0 else f"Cancelled {cancelled} task(s).")
-            await self._refresh_scheduled_callback_message(query=query, chat_id=chat_id)
+            await self._refresh_scheduled_callback_message(query=query, key=key)
             return
 
-        cancelled = await asyncio.to_thread(self._scheduled_task_store.cancel_task, chat_id=chat_id, task_id=task_id)
+        cancelled = await asyncio.to_thread(
+            self._scheduled_task_store.cancel_task,
+            chat_id=key.chat_id,
+            message_thread_id=key.thread_id,
+            task_id=task_id,
+        )
         await query.answer("Task cancelled." if cancelled else "Task is no longer pending.")
-        await self._refresh_scheduled_callback_message(query=query, chat_id=chat_id)
+        await self._refresh_scheduled_callback_message(query=query, key=key)
 
     async def on_busy_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle the *Send now* inline button shown when the agent is busy."""
@@ -749,19 +755,19 @@ class TelegramBridge:
             return
         _, token = parts
 
-        chat_id = self._chat_id_from_update_or_query(update=update, query=query)
-        if chat_id is None:
+        key = self._key_from_update_or_query(update=update, query=query)
+        if key is None:
             await query.answer("Missing chat.")
             return
 
-        pending, already_dequeued = self._prompt_queue.for_token(chat_id=chat_id, token=token)
+        pending, already_dequeued = self._prompt_queue.for_token(key=key, token=token)
         if pending is None:
             await query.answer(BUSY_NOT_QUEUED_TEXT)
-            await self._dismiss_busy_notification(chat_id=chat_id, pending=None, query=query)
+            await self._dismiss_busy_notification(key=key, pending=None, query=query)
             return
 
         await self._handle_busy_prompt_selection(
-            chat_id=chat_id,
+            key=key,
             pending=pending,
             already_dequeued=already_dequeued,
             query=query,
@@ -770,18 +776,20 @@ class TelegramBridge:
     async def _handle_busy_prompt_selection(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         pending: _PendingPrompt,
         already_dequeued: bool,
         query: CallbackQuery,
     ) -> None:
         if not already_dequeued:
-            with bind_log_context(chat_id=chat_id, prompt_cycle_id=pending.prompt_input.cycle_id):
+            with bind_log_context(
+                chat_id=key.chat_id, thread_id=key.thread_id, prompt_cycle_id=pending.prompt_input.cycle_id
+            ):
                 try:
-                    cancelled = await self._agent_service.cancel(chat_id=chat_id)
+                    cancelled = await self._agent_service.cancel(key=key)
                 except Exception:
                     logger.exception("Unhandled error while cancelling prompt in busy callback")
-                    await self._dismiss_busy_notification(chat_id=chat_id, pending=pending, query=query)
+                    await self._dismiss_busy_notification(key=key, pending=pending, query=query)
                     await query.answer("Cancel failed.")
                     return
                 if not cancelled:
@@ -789,7 +797,7 @@ class TelegramBridge:
                     return
                 await query.answer(BUSY_SENT_TEXT)
                 await self._update_busy_notification(
-                    chat_id=chat_id,
+                    key=key,
                     pending=pending,
                     query=query,
                     text=BUSY_SENT_TEXT,
@@ -799,7 +807,7 @@ class TelegramBridge:
 
         await query.answer(BUSY_SENT_TEXT)
         await self._update_busy_notification(
-            chat_id=chat_id,
+            key=key,
             pending=pending,
             query=query,
             text=BUSY_SENT_TEXT,
@@ -811,7 +819,7 @@ class TelegramBridge:
         *,
         update: Update,
         query: CallbackQuery,
-    ) -> tuple[int, _PendingResumeChoices, ResumableSession] | None:
+    ) -> tuple[ConversationKey, _PendingResumeChoices, ResumableSession] | None:
         """Claim the picker choice a callback refers to, or answer why it cannot be used.
 
         The pending choices are removed on success so a second click cannot resume twice;
@@ -823,12 +831,12 @@ class TelegramBridge:
             return None
         nonce, index = choice
 
-        chat_id = self._chat_id_from_update_or_query(update=update, query=query)
-        if chat_id is None:
+        key = self._key_from_update_or_query(update=update, query=query)
+        if key is None:
             await query.answer("Missing chat.")
             return None
 
-        pending = self._pending_resume_choices_by_chat.get(chat_id)
+        pending = self._pending_resume_choices_by_key.get(key)
         if pending is None or pending.nonce != nonce:
             await query.answer(RESUME_EXPIRED_TEXT, show_alert=True)
             return None
@@ -836,21 +844,21 @@ class TelegramBridge:
             await query.answer("Invalid selection.")
             return None
 
-        del self._pending_resume_choices_by_chat[chat_id]
-        return chat_id, pending, pending.candidates[index]
+        del self._pending_resume_choices_by_key[key]
+        return key, pending, pending.candidates[index]
 
     async def _resume_candidate(
         self,
         *,
         update: Update,
-        chat_id: int,
+        key: ConversationKey,
         candidate: ResumableSession,
         success_label: str = "Session resumed",
         include_restart_notice: bool = False,
     ) -> bool:
         try:
             session_id = await self._agent_service.load_session(
-                chat_id=chat_id,
+                key=key,
                 session_id=candidate.session_id,
                 workspace=candidate.workspace,
             )
@@ -871,33 +879,33 @@ class TelegramBridge:
         if prompt_input is None:
             return
 
-        if not await self._ensure_session_for_chat(update=update, chat_id=prompt_input.chat_id):
+        if not await self._ensure_session_for_chat(update=update, key=prompt_input.key):
             return
 
-        chat_id = prompt_input.chat_id
-        lock = self._prompt_queue.lock(chat_id)
-        with bind_log_context(chat_id=chat_id, prompt_cycle_id=prompt_input.cycle_id):
+        key = prompt_input.key
+        lock = self._prompt_queue.lock(key)
+        with bind_log_context(key=key, prompt_cycle_id=prompt_input.cycle_id):
             logger.info("Prompt received: %s", log_text_preview(prompt_input.text))
 
         if lock.locked():
-            await self._queue_busy_prompt(chat_id=chat_id, prompt_input=prompt_input, update=update)
+            await self._queue_busy_prompt(key=key, prompt_input=prompt_input, update=update)
             return
 
         try:
             async with lock:
                 await self._drain_prompt_queue(
-                    chat_id=chat_id,
+                    key=key,
                     update=update,
                     bot=context.bot,
                     prompt_input=prompt_input,
                 )
         finally:
-            self._prompt_queue.schedule_drain(chat_id=chat_id, bot=context.bot)
+            self._prompt_queue.schedule_drain(key=key, bot=context.bot)
 
     async def _drain_prompt_queue(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         update: Update,
         bot: Bot,
         prompt_input: _PromptInput,
@@ -909,7 +917,9 @@ class TelegramBridge:
             pending = None
             try:
                 try:
-                    with bind_log_context(chat_id=chat_id, prompt_cycle_id=current_input.cycle_id):
+                    with bind_log_context(
+                        chat_id=key.chat_id, thread_id=key.thread_id, prompt_cycle_id=current_input.cycle_id
+                    ):
                         logger.info("Prompt cycle started")
                         reply = await self._request_reply(
                             update=current_update,
@@ -921,14 +931,16 @@ class TelegramBridge:
                     # on_message for this chat cannot interfere here because the
                     # per-chat lock is still held; new messages observe lock.locked()
                     # and take the queue path.
-                    pending = self._prompt_queue.take_pending(chat_id)
+                    pending = self._prompt_queue.take_pending(key)
 
                     if reply is not None:
-                        await self._dispatch_reply(chat_id=chat_id, update=current_update, reply=reply)
-                        with bind_log_context(chat_id=chat_id, prompt_cycle_id=current_input.cycle_id):
+                        await self._dispatch_reply(key=key, update=current_update, reply=reply)
+                        with bind_log_context(
+                            chat_id=key.chat_id, thread_id=key.thread_id, prompt_cycle_id=current_input.cycle_id
+                        ):
                             logger.info("Prompt cycle completed")
                 finally:
-                    await self._activity_handler(chat_id=chat_id).clear_chat_state(chat_id=chat_id)
+                    await self._activity_handler(key=key).clear_chat_state(key=key)
 
                 if pending is None:
                     return
@@ -936,25 +948,27 @@ class TelegramBridge:
                 await self._clear_busy_button(pending)
             except BaseException:
                 if pending is not None:
-                    await self._prompt_queue.restore(chat_id=chat_id, pending=pending)
+                    await self._prompt_queue.restore(key=key, pending=pending)
                 raise
             finally:
-                self._prompt_queue.finish_dequeue(chat_id)
+                self._prompt_queue.finish_dequeue(key)
 
-            with bind_log_context(chat_id=chat_id, prompt_cycle_id=pending.prompt_input.cycle_id):
+            with bind_log_context(
+                chat_id=key.chat_id, thread_id=key.thread_id, prompt_cycle_id=pending.prompt_input.cycle_id
+            ):
                 logger.info("Dequeued pending prompt cycle")
             current_input = pending.prompt_input
             current_update = pending.update
 
-    async def _dispatch_reply(self, *, chat_id: int, update: Update, reply: AgentReply) -> None:
+    async def _dispatch_reply(self, *, key: ConversationKey, update: Update, reply: AgentReply) -> None:
         if self._app is None:
-            workspace = self._activity_workspace(chat_id=chat_id)
+            workspace = self._activity_workspace(key=key)
             for block in reply.activity_blocks:
                 await self._reply_activity_block(update, block, workspace=workspace)
         await self._send_attachments(update, reply)
         if reply.text.strip():
-            anchor_message_id = await self._activity_handler(chat_id=chat_id).finalize_reply(
-                chat_id=chat_id,
+            anchor_message_id = await self._activity_handler(key=key).finalize_reply(
+                key=key,
                 update=update,
                 text=reply.text,
             )
@@ -962,29 +976,29 @@ class TelegramBridge:
                 sent_message = await self._reply(update, reply.text)
                 anchor_message_id = None if sent_message is None else sent_message.message_id
             if anchor_message_id is not None:
-                await self._bind_pending_scheduled_tasks(chat_id=chat_id, anchor_message_id=anchor_message_id)
+                await self._bind_pending_scheduled_tasks(key=key, anchor_message_id=anchor_message_id)
         else:
-            await self._activity_handler(chat_id=chat_id).handle_empty_reply(chat_id=chat_id)
+            await self._activity_handler(key=key).handle_empty_reply(key=key)
 
-    async def _set_activity_mode(self, *, chat_id: int, mode: ActivityMode) -> None:
-        await self._clear_activity_mode_state(chat_id=chat_id)
-        self._activity_mode_by_chat[chat_id] = mode
+    async def _set_activity_mode(self, *, key: ConversationKey, mode: ActivityMode) -> None:
+        await self._clear_activity_mode_state(key=key)
+        self._activity_mode_by_key[key] = mode
 
-    async def _clear_activity_mode_state(self, *, chat_id: int) -> None:
+    async def _clear_activity_mode_state(self, *, key: ConversationKey) -> None:
         for handler in self._activity_handlers.values():
-            await handler.clear_chat_state(chat_id=chat_id)
+            await handler.clear_chat_state(key=key)
 
-    def _activity_mode(self, *, chat_id: int) -> ActivityMode:
-        return self._activity_mode_by_chat.get(chat_id, self._config.activity_mode)
+    def _activity_mode(self, *, key: ConversationKey) -> ActivityMode:
+        return self._activity_mode_by_key.get(key, self._config.activity_mode)
 
-    def _activity_handler(self, *, chat_id: int) -> _ActivityModeHandler:
-        return self._activity_handlers[self._activity_mode(chat_id=chat_id)]
+    def _activity_handler(self, *, key: ConversationKey) -> _ActivityModeHandler:
+        return self._activity_handlers[self._activity_mode(key=key)]
 
-    async def _start_implicit_session(self, *, update: Update, chat_id: int) -> bool:
+    async def _start_implicit_session(self, *, update: Update, key: ConversationKey) -> bool:
         workspace = self._config.default_workspace
         started = await self._start_session(
             update=update,
-            chat_id=chat_id,
+            key=key,
             workspace=workspace,
             invalid_workspace_label="Invalid default workspace",
         )
@@ -999,33 +1013,33 @@ class TelegramBridge:
         files = await self._extract_prompt_files(message=message, context=context)
         if not text and not images and not files:
             return None
-        return _PromptInput(chat_id=self._chat_id(update), text=text, images=images, files=files)
+        return _PromptInput(key=self._key(update), text=text, images=images, files=files)
 
-    async def _ensure_session_for_chat(self, *, update: Update, chat_id: int) -> bool:
-        if self._agent_service.get_workspace(chat_id=chat_id) is not None:
-            self._drop_implicit_start_lock(chat_id=chat_id)
+    async def _ensure_session_for_chat(self, *, update: Update, key: ConversationKey) -> bool:
+        if self._agent_service.get_workspace(key=key) is not None:
+            self._drop_implicit_start_lock(key=key)
             return True
-        lock = self._implicit_start_lock(chat_id)
+        lock = self._implicit_start_lock(key)
         async with lock:
-            if self._agent_service.get_workspace(chat_id=chat_id) is not None:
-                self._drop_implicit_start_lock(chat_id=chat_id, expected_lock=lock)
+            if self._agent_service.get_workspace(key=key) is not None:
+                self._drop_implicit_start_lock(key=key, expected_lock=lock)
                 return True
-            started = await self._start_implicit_session(update=update, chat_id=chat_id)
-            if self._agent_service.get_workspace(chat_id=chat_id) is not None:
-                self._drop_implicit_start_lock(chat_id=chat_id, expected_lock=lock)
+            started = await self._start_implicit_session(update=update, key=key)
+            if self._agent_service.get_workspace(key=key) is not None:
+                self._drop_implicit_start_lock(key=key, expected_lock=lock)
             return started
 
     async def _start_session(
         self,
         *,
         update: Update,
-        chat_id: int,
+        key: ConversationKey,
         workspace: Path,
         invalid_workspace_label: str,
     ) -> tuple[str, Path] | None:
         try:
-            with bind_log_context(chat_id=chat_id):
-                session_id = await self._agent_service.new_session(chat_id=chat_id, workspace=workspace)
+            with bind_log_context(key=key):
+                session_id = await self._agent_service.new_session(key=key, workspace=workspace)
         except ValueError as exc:
             message = str(exc) or str(workspace)
             await self._reply(update, f"{invalid_workspace_label}: {message}")
@@ -1036,14 +1050,14 @@ class TelegramBridge:
         except Exception as exc:  # noqa: BLE001
             await self._reply(update, f"Failed to start session: {exc}")
             return None
-        active_workspace = self._agent_service.get_workspace(chat_id=chat_id) or workspace
+        active_workspace = self._agent_service.get_workspace(key=key) or workspace
         return session_id, active_workspace
 
-    def _active_session_context(self, *, chat_id: int) -> tuple[str, Path] | None:
+    def _active_session_context(self, *, key: ConversationKey) -> tuple[str, Path] | None:
         context_provider = getattr(self._agent_service, "get_active_session_context", None)
         if not callable(context_provider):
             return None
-        context = context_provider(chat_id=chat_id)
+        context = context_provider(key=key)
         if context is None:
             return None
         session_id, workspace = context
@@ -1053,53 +1067,52 @@ class TelegramBridge:
     def _format_restart_response(*, session_id: str, workspace: Path) -> str:
         return f"Restart requested. Re-launching process...\nSession restarted: `{session_id}` in `{workspace}`"
 
-    def _implicit_start_lock(self, chat_id: int) -> asyncio.Lock:
-        lock = self._implicit_start_locks_by_chat.get(chat_id)
+    def _implicit_start_lock(self, key: ConversationKey) -> asyncio.Lock:
+        lock = self._implicit_start_locks_by_key.get(key)
         if lock is None:
             lock = asyncio.Lock()
-            self._implicit_start_locks_by_chat[chat_id] = lock
+            self._implicit_start_locks_by_key[key] = lock
         return lock
 
-    def _drop_implicit_start_lock(self, *, chat_id: int, expected_lock: asyncio.Lock | None = None) -> None:
-        current_lock = self._implicit_start_locks_by_chat.get(chat_id)
+    def _drop_implicit_start_lock(self, *, key: ConversationKey, expected_lock: asyncio.Lock | None = None) -> None:
+        current_lock = self._implicit_start_locks_by_key.get(key)
         if current_lock is None:
             return
         if expected_lock is not None and current_lock is not expected_lock:
             return
-        self._implicit_start_locks_by_chat.pop(chat_id, None)
+        self._implicit_start_locks_by_key.pop(key, None)
 
     async def _queue_busy_prompt(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         prompt_input: _PromptInput,
         update: Update,
     ) -> None:
         """Queue a prompt while the agent is busy and show a *Send now* inline button."""
-        with bind_log_context(chat_id=chat_id, prompt_cycle_id=prompt_input.cycle_id):
+        with bind_log_context(key=key, prompt_cycle_id=prompt_input.cycle_id):
             token = str(uuid4())
             pending = _PendingPrompt(prompt_input=prompt_input, update=update, token=token)
-            await self._prompt_queue.replace_pending(chat_id, pending)
-            logger.info("Queued prompt cycle while chat lock is busy")
+            await self._prompt_queue.replace_pending(key, pending)
+            logger.info("Queued prompt cycle while conversation lock is busy")
 
             if self._app is not None:
                 keyboard = InlineKeyboardMarkup(
                     [[InlineKeyboardButton(text="Send now", callback_data=f"{BUSY_CALLBACK_PREFIX}|{token}")]]
                 )
-                send_kwargs: dict[str, object] = {
-                    "chat_id": chat_id,
-                    "text": BUSY_QUEUED_TEXT,
-                    "reply_markup": keyboard,
-                }
                 queued_message = update.message
-                if queued_message is not None and isinstance(queued_message.message_id, int):
-                    send_kwargs["reply_to_message_id"] = queued_message.message_id
-                    send_kwargs["allow_sending_without_reply"] = True
+                reply_to_message_id = (
+                    queued_message.message_id
+                    if queued_message is not None and isinstance(queued_message.message_id, int)
+                    else None
+                )
                 try:
-                    notify_msg = await self._app.bot.send_message(**send_kwargs)
+                    notify_msg = await Sender.chat(self._app.bot, key, reply_to_message_id=reply_to_message_id).text(
+                        BUSY_QUEUED_TEXT, reply_markup=keyboard
+                    )
                     pending.notify_msg_id = getattr(notify_msg, "message_id", None)
                 except TelegramError:
-                    logger.exception("Failed to send busy notification for chat_id=%s", chat_id)
+                    logger.exception("Failed to send busy notification for key=%s", key)
 
     async def _clear_busy_button(self, pending: _PendingPrompt | None, *, text: str = BUSY_SENT_TEXT) -> None:
         """Update the busy notification to `text` (default `BUSY_SENT_TEXT`).
@@ -1113,7 +1126,7 @@ class TelegramBridge:
         try:
             with suppress(TelegramError):
                 await self._app.bot.edit_message_text(
-                    chat_id=pending.prompt_input.chat_id,
+                    chat_id=pending.prompt_input.key.chat_id,
                     message_id=pending.notify_msg_id,
                     text=text,
                     reply_markup=None,
@@ -1121,7 +1134,7 @@ class TelegramBridge:
                 return
             with suppress(TelegramError):
                 await self._app.bot.edit_message_reply_markup(
-                    chat_id=pending.prompt_input.chat_id,
+                    chat_id=pending.prompt_input.key.chat_id,
                     message_id=pending.notify_msg_id,
                     reply_markup=None,
                 )
@@ -1131,7 +1144,7 @@ class TelegramBridge:
     async def _update_busy_notification(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         pending: _PendingPrompt,
         query: CallbackQuery,
         text: str,
@@ -1139,7 +1152,7 @@ class TelegramBridge:
         if pending.notify_msg_id is not None and self._app is not None:
             with suppress(TelegramError):
                 await self._app.bot.edit_message_text(
-                    chat_id=chat_id,
+                    chat_id=key.chat_id,
                     message_id=pending.notify_msg_id,
                     text=text,
                     reply_markup=None,
@@ -1148,12 +1161,12 @@ class TelegramBridge:
         with suppress(TelegramError):
             await query.edit_message_text(text, reply_markup=None)
             return
-        await self._dismiss_busy_notification(chat_id=chat_id, pending=pending, query=query)
+        await self._dismiss_busy_notification(key=key, pending=pending, query=query)
 
     async def _dismiss_busy_notification(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         pending: _PendingPrompt | None,
         query: CallbackQuery,
     ) -> None:
@@ -1161,7 +1174,7 @@ class TelegramBridge:
         if notify_msg_id is not None and self._app is not None:
             with suppress(TelegramError):
                 await self._app.bot.edit_message_reply_markup(
-                    chat_id=chat_id,
+                    chat_id=key.chat_id,
                     message_id=notify_msg_id,
                     reply_markup=None,
                 )
@@ -1176,17 +1189,17 @@ class TelegramBridge:
         bot: Bot,
         prompt_input: _PromptInput,
     ) -> AgentReply | None:
-        session_context = self._active_session_context(chat_id=prompt_input.chat_id)
+        session_context = self._active_session_context(key=prompt_input.key)
         session_id = None if session_context is None else session_context[0]
         with (
             bind_log_context(
-                chat_id=prompt_input.chat_id,
+                key=prompt_input.key,
                 prompt_cycle_id=prompt_input.cycle_id,
                 session_id=session_id,
             ),
             suppress(TelegramError),
         ):
-            await bot.send_chat_action(chat_id=prompt_input.chat_id, action=ChatAction.TYPING)
+            await Sender.send_typing(bot, prompt_input.key)
         source_message_id = getattr(update.message, "message_id", None)
         try:
             await self._set_prompt_message_context(
@@ -1194,12 +1207,12 @@ class TelegramBridge:
                 message_id=source_message_id,
             )
             with bind_log_context(
-                chat_id=prompt_input.chat_id,
+                key=prompt_input.key,
                 prompt_cycle_id=prompt_input.cycle_id,
                 session_id=session_id,
             ):
                 reply = await self._agent_service.prompt(
-                    chat_id=prompt_input.chat_id,
+                    key=prompt_input.key,
                     text=prompt_input.text,
                     images=prompt_input.images,
                     files=prompt_input.files,
@@ -1229,7 +1242,7 @@ class TelegramBridge:
             await self._set_prompt_message_context(session_id=session_id, message_id=None)
         if reply is not None:
             with bind_log_context(
-                chat_id=prompt_input.chat_id,
+                key=prompt_input.key,
                 prompt_cycle_id=prompt_input.cycle_id,
                 session_id=session_id,
             ):
@@ -1378,26 +1391,48 @@ class TelegramBridge:
             if username in allowed_usernames:
                 return True
 
+        if self._is_group_chat(update):
+            return False
         await self._reply(update, "Access denied for this bot.")
         return False
 
     @staticmethod
-    def _chat_id(update: Update) -> int:
+    def _is_group_chat(update: Update) -> bool:
+        """Whether `update` comes from a group or supergroup, where a refusal must stay silent."""
+        chat_type = getattr(update.effective_chat, "type", None)
+        return chat_type in {ChatType.GROUP, ChatType.SUPERGROUP}
+
+    @staticmethod
+    def _topic_thread_id(message: object | None) -> int | None:
+        """Return the forum topic of `message`, or `None` when it is not in a topic.
+
+        `message_thread_id` alone is not a topic: in an ordinary group Telegram sets it on replies to
+        start a reply chain. Only `is_topic_message` marks a real topic, the same test python-telegram-bot
+        applies when `Message.reply_*` picks the thread to answer in. The General topic of a forum has no
+        thread id, so it shares the conversation of the chat.
+        """
+        if message is None or not getattr(message, "is_topic_message", False):
+            return None
+        return getattr(message, "message_thread_id", None)
+
+    @staticmethod
+    def _key(update: Update) -> ConversationKey:
         chat = update.effective_chat
         if chat is None:
             raise ChatRequiredError
-        return chat.id
+        message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+        return ConversationKey(chat.id, TelegramBridge._topic_thread_id(message))
 
     @staticmethod
-    def _chat_id_from_update_or_query(*, update: Update, query: object) -> int | None:
-        chat = update.effective_chat
-        chat_id = chat.id if chat is not None else None
-        if chat_id is not None:
-            return chat_id
+    def _key_from_update_or_query(*, update: Update, query: object) -> ConversationKey | None:
         query_message = getattr(query, "message", None)
+        chat = update.effective_chat
+        if chat is not None:
+            message = getattr(update, "effective_message", None) or query_message
+            return ConversationKey(chat.id, TelegramBridge._topic_thread_id(message))
         if query_message is None:
             return None
-        return query_message.chat.id
+        return ConversationKey(query_message.chat.id, TelegramBridge._topic_thread_id(query_message))
 
     @staticmethod
     def _parse_scheduled_callback(data: str) -> tuple[str, str] | None:
@@ -1422,18 +1457,19 @@ class TelegramBridge:
             return None
         return nonce, int(raw_index)
 
-    async def _list_visible_scheduled_tasks(self, *, chat_id: int) -> list[ScheduledTask]:
+    async def _list_visible_scheduled_tasks(self, *, key: ConversationKey) -> list[ScheduledTask]:
         if self._scheduled_task_store is None:
             return []
         tasks = await asyncio.to_thread(
             self._scheduled_task_store.list_tasks_for_chat,
-            chat_id=chat_id,
+            chat_id=key.chat_id,
+            message_thread_id=key.thread_id,
             limit=SCHEDULED_KEYBOARD_MAX_ROWS + 1,
         )
         return tasks[:SCHEDULED_KEYBOARD_MAX_ROWS]
 
-    async def _refresh_scheduled_callback_message(self, *, query: CallbackQuery, chat_id: int) -> None:
-        tasks = await self._list_visible_scheduled_tasks(chat_id=chat_id)
+    async def _refresh_scheduled_callback_message(self, *, query: CallbackQuery, key: ConversationKey) -> None:
+        tasks = await self._list_visible_scheduled_tasks(key=key)
         text = self._format_scheduled_tasks_text(tasks=tasks)
         reply_markup = self._scheduled_keyboard(tasks=tasks)
         try:
@@ -1765,25 +1801,26 @@ class TelegramBridge:
         fence = "`" * max(3, max_backtick_run + 1)
         return f"{fence}\n{text}\n{fence}"
 
-    def _activity_workspace(self, *, chat_id: int) -> Path:
-        return self._agent_service.get_workspace(chat_id=chat_id) or self._config.default_workspace
+    def _activity_workspace(self, *, key: ConversationKey) -> Path:
+        return self._agent_service.get_workspace(key=key) or self._config.default_workspace
 
-    async def _bind_pending_scheduled_tasks(self, *, chat_id: int, anchor_message_id: int) -> None:
+    async def _bind_pending_scheduled_tasks(self, *, key: ConversationKey, anchor_message_id: int) -> None:
         if self._scheduled_task_store is None:
             return
-        session_context = self._active_session_context(chat_id=chat_id)
+        session_context = self._active_session_context(key=key)
         session_id = None if session_context is None else session_context[0]
         try:
             await asyncio.to_thread(
                 self._scheduled_task_store.bind_unanchored_tasks,
-                chat_id=chat_id,
+                chat_id=key.chat_id,
+                message_thread_id=key.thread_id,
                 session_id=session_id,
                 anchor_message_id=anchor_message_id,
             )
         except Exception:
             logger.exception(
                 "Failed to bind pending scheduled tasks",
-                extra={"chat_id": chat_id, "anchor_message_id": anchor_message_id},
+                extra={"chat_id": key.chat_id, "anchor_message_id": anchor_message_id},
             )
 
     @staticmethod
@@ -1799,7 +1836,7 @@ class TelegramBridge:
             raise ScheduledTaskExecutionError(APP_NOT_RUNNING_ERROR)
         await Sender.send_markdown_to_chat(
             bot=app.bot,
-            chat_id=task.chat_id,
+            key=task.key,
             text=text,
             reply_to_message_id=self._scheduled_anchor_message_id(task),
         )
@@ -1811,7 +1848,7 @@ class TelegramBridge:
         final_text = (task.notify_text or "Completed.").strip()
         await Sender.send_markdown_to_chat(
             bot=app.bot,
-            chat_id=task.chat_id,
+            key=task.key,
             text=final_text,
             reply_to_message_id=self._scheduled_anchor_message_id(task),
         )
@@ -1820,7 +1857,7 @@ class TelegramBridge:
         app = self._app
         if app is None:
             raise ScheduledTaskExecutionError(APP_NOT_RUNNING_ERROR)
-        if self._active_session_context(chat_id=task.chat_id) is None:
+        if self._active_session_context(key=task.key) is None:
             message = "Could not run automatically: no active session."
             await self._send_scheduled_status_message(task=task, text=message)
             raise ScheduledTaskExecutionError(message)
@@ -1830,16 +1867,16 @@ class TelegramBridge:
             await self._send_scheduled_status_message(task=task, text=message)
             raise ScheduledTaskExecutionError(message)
         anchor_message_id = self._scheduled_anchor_message_id(task)
-        lock = await self._acquire_scheduled_prompt_lock(task.chat_id)
+        lock = await self._acquire_scheduled_prompt_lock(task.key)
         try:
-            session_context = self._active_session_context(chat_id=task.chat_id)
+            session_context = self._active_session_context(key=task.key)
             session_id = None if session_context is None else session_context[0]
-            with bind_log_context(chat_id=task.chat_id, session_id=session_id):
+            with bind_log_context(key=task.key, session_id=session_id):
                 logger.info("Executing scheduled prompt: %s", log_text_preview(prompt_text))
-            await app.bot.send_chat_action(chat_id=task.chat_id, action=ChatAction.TYPING)
-            self._suppressed_activity_chats.add(task.chat_id)
+            await Sender.send_typing(app.bot, task.key)
+            self._suppressed_activity_keys.add(task.key)
             try:
-                reply = await self._agent_service.prompt(chat_id=task.chat_id, text=prompt_text)
+                reply = await self._agent_service.prompt(key=task.key, text=prompt_text)
             except AgentOutputLimitExceededError as exc:
                 message = "Could not run automatically: agent output exceeded ACP stdio limit."
                 await self._send_scheduled_status_message(task=task, text=message)
@@ -1849,7 +1886,7 @@ class TelegramBridge:
                 await self._send_scheduled_status_message(task=task, text=message)
                 raise ScheduledTaskExecutionError(message) from exc
             finally:
-                self._suppressed_activity_chats.discard(task.chat_id)
+                self._suppressed_activity_keys.discard(task.key)
 
             if reply is None:
                 message = "Could not run automatically: no active session."
@@ -1857,7 +1894,7 @@ class TelegramBridge:
                 raise ScheduledTaskExecutionError(message)
             try:
                 await self._send_agent_reply_to_chat(
-                    chat_id=task.chat_id,
+                    key=task.key,
                     reply_to_message_id=anchor_message_id,
                     reply=reply,
                 )
@@ -1867,10 +1904,10 @@ class TelegramBridge:
                 raise ScheduledTaskExecutionError(message) from exc
         finally:
             lock.release()
-            self._prompt_queue.schedule_drain(chat_id=task.chat_id, bot=app.bot)
+            self._prompt_queue.schedule_drain(key=task.key, bot=app.bot)
 
-    async def _acquire_scheduled_prompt_lock(self, chat_id: int) -> asyncio.Lock:
-        lock = self._prompt_queue.lock(chat_id)
+    async def _acquire_scheduled_prompt_lock(self, key: ConversationKey) -> asyncio.Lock:
+        lock = self._prompt_queue.lock(key)
         try:
             # `asyncio.Lock` has no try-acquire API. A tiny positive timeout gives
             # us effective non-blocking behavior without the race in `lock.locked()`.
@@ -1882,18 +1919,18 @@ class TelegramBridge:
     async def _send_agent_reply_to_chat(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         reply_to_message_id: int,
         reply: AgentReply,
     ) -> None:
         app = self._app
         if app is None:
             raise ScheduledTaskExecutionError(APP_NOT_RUNNING_ERROR)
-        await Sender.send_attachments(Sender.chat(app.bot, chat_id, reply_to_message_id=reply_to_message_id), reply)
+        await Sender.send_attachments(Sender.chat(app.bot, key, reply_to_message_id=reply_to_message_id), reply)
         if reply.text.strip():
             await Sender.send_markdown_to_chat(
                 bot=app.bot,
-                chat_id=chat_id,
+                key=key,
                 text=reply.text,
                 reply_to_message_id=reply_to_message_id,
             )

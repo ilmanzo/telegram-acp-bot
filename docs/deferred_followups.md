@@ -96,7 +96,7 @@ The recursion rule has a residual risk. It trusts the `running` status. A task s
 
 ## Session Behavior
 
-`prompt_agent` only runs if the chat has an active ACP session when the scheduled time arrives. The implementation intentionally reuses the chat’s current live session rather than trying to resurrect one invisibly. That makes failures easier to understand and avoids hidden magic.
+`prompt_agent` only runs if the chat has an active ACP session when the scheduled time arrives. In a group with topics "the chat" means the topic the task was created in: the task is stored with its `message_thread_id`, runs on that topic's session and replies in that topic. `/scheduled` shows and cancels the tasks of the current topic only. The per-chat cap and the recursion rule below are the exception: the cap counts every topic of the chat, while the recursion rule looks at the topic. The implementation intentionally reuses the conversation’s current live session rather than trying to resurrect one invisibly. That makes failures easier to understand and avoids hidden magic.
 
 If there is no active session, the task fails visibly by replying to the anchor message with an explanation such as `Could not run automatically: no active session.` The same principle applies to delivery errors: the user should see a plain explanation in the thread rather than having the task disappear silently.
 

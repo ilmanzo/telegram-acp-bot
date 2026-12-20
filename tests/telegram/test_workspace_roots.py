@@ -117,11 +117,11 @@ async def test_restart_with_workspace_outside_root_is_rejected(root: Path):
 
 async def test_resume_callback_for_session_whose_workspace_left_the_roots_reports_failure(root: Path, tmp_path: Path):
     env = Env(root)
-    chat_id = TEST_CHAT_ID
+    key = TEST_KEY
     stale = ResumableSession(session_id="old", workspace=tmp_path / "gone", title="t", updated_at="")
 
-    update = make_update(chat_id=chat_id)
-    resumed = await env.bridge._resume_candidate(update=update, chat_id=chat_id, candidate=stale)
+    update = make_update(chat_id=TEST_CHAT_ID)
+    resumed = await env.bridge._resume_candidate(update=update, key=key, candidate=stale)
 
     assert resumed is False
     assert update.message is not None

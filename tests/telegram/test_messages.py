@@ -102,12 +102,12 @@ async def test_on_message_with_image_document_attachment():
 
 async def test_outbound_agent_attachments_are_sent():
     class AttachmentService:
-        async def new_session(self, *, chat_id: int, workspace):
+        async def new_session(self, *, key: ConversationKey, workspace):
             del workspace
-            return f"s-{chat_id}"
+            return f"s-{key}"
 
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-            del chat_id, text, images, files
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+            del key, text, images, files
             return AgentReply(
                 text="ok",
                 images=(ImagePayload(data_base64=base64.b64encode(b"img").decode("ascii"), mime_type="image/jpeg"),),
@@ -117,30 +117,30 @@ async def test_outbound_agent_attachments_are_sent():
                 ),
             )
 
-        def get_workspace(self, *, chat_id: int):
-            del chat_id
+        def get_workspace(self, *, key: ConversationKey):
+            del key
 
-        async def cancel(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def cancel(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def stop(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def stop(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def clear(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def clear(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        def get_permission_policy(self, *, chat_id: int):
-            del chat_id
+        def get_permission_policy(self, *, key: ConversationKey):
+            del key
 
-        async def set_session_permission_mode(self, *, chat_id: int, mode):
-            del chat_id, mode
+        async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+            del key, mode
             return False
 
-        async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-            del chat_id, enabled
+        async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+            del key, enabled
             return False
 
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
@@ -157,12 +157,12 @@ async def test_outbound_agent_attachments_are_sent():
 
 async def test_on_message_renders_activity_blocks_before_final_reply():
     class ActivityService:
-        async def new_session(self, *, chat_id: int, workspace):
+        async def new_session(self, *, key: ConversationKey, workspace):
             del workspace
-            return f"s-{chat_id}"
+            return f"s-{key}"
 
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-            del chat_id, text, images, files
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+            del key, text, images, files
             return AgentReply(
                 text="Done.",
                 activity_blocks=(
@@ -181,30 +181,30 @@ async def test_on_message_renders_activity_blocks_before_final_reply():
                 ),
             )
 
-        def get_workspace(self, *, chat_id: int):
-            del chat_id
+        def get_workspace(self, *, key: ConversationKey):
+            del key
 
-        async def cancel(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def cancel(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def stop(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def stop(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def clear(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def clear(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        def get_permission_policy(self, *, chat_id: int):
-            del chat_id
+        def get_permission_policy(self, *, key: ConversationKey):
+            del key
 
-        async def set_session_permission_mode(self, *, chat_id: int, mode):
-            del chat_id, mode
+        async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+            del key, mode
             return False
 
-        async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-            del chat_id, enabled
+        async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+            del key, enabled
             return False
 
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
@@ -300,38 +300,38 @@ async def test_on_message_continues_when_clearing_prompt_message_context_fails(
 
 async def test_on_message_skips_empty_final_text_reply():
     class EmptyTextService:
-        async def new_session(self, *, chat_id: int, workspace):
+        async def new_session(self, *, key: ConversationKey, workspace):
             del workspace
-            return f"s-{chat_id}"
+            return f"s-{key}"
 
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-            del chat_id, text, images, files
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+            del key, text, images, files
             return AgentReply(text="")
 
-        def get_workspace(self, *, chat_id: int):
-            del chat_id
+        def get_workspace(self, *, key: ConversationKey):
+            del key
 
-        async def cancel(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def cancel(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def stop(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def stop(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def clear(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def clear(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        def get_permission_policy(self, *, chat_id: int):
-            del chat_id
+        def get_permission_policy(self, *, key: ConversationKey):
+            del key
 
-        async def set_session_permission_mode(self, *, chat_id: int, mode):
-            del chat_id, mode
+        async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+            del key, mode
             return False
 
-        async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-            del chat_id, enabled
+        async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+            del key, enabled
             return False
 
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
@@ -347,38 +347,38 @@ async def test_on_message_skips_empty_final_text_reply():
 
 async def test_on_message_reports_acp_stdio_limit_error():
     class LimitErrorService:
-        async def new_session(self, *, chat_id: int, workspace):
+        async def new_session(self, *, key: ConversationKey, workspace):
             del workspace
-            return f"s-{chat_id}"
+            return f"s-{key}"
 
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-            del chat_id, text, images, files
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+            del key, text, images, files
             raise AgentOutputLimitExceededError(ACP_STDIO_LIMIT_ERROR)
 
-        def get_workspace(self, *, chat_id: int):
-            del chat_id
+        def get_workspace(self, *, key: ConversationKey):
+            del key
 
-        async def cancel(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def cancel(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def stop(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def stop(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def clear(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def clear(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        def get_permission_policy(self, *, chat_id: int):
-            del chat_id
+        def get_permission_policy(self, *, key: ConversationKey):
+            del key
 
-        async def set_session_permission_mode(self, *, chat_id: int, mode):
-            del chat_id, mode
+        async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+            del key, mode
             return False
 
-        async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-            del chat_id, enabled
+        async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+            del key, enabled
             return False
 
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
@@ -394,12 +394,12 @@ async def test_on_message_reports_acp_stdio_limit_error():
 
 async def test_on_message_handles_request_error():
     class RequestErrorService:
-        async def new_session(self, *, chat_id: int, workspace):
+        async def new_session(self, *, key: ConversationKey, workspace):
             del workspace
-            return f"s-{chat_id}"
+            return f"s-{key}"
 
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-            del chat_id, images, files
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+            del key, images, files
             from acp import RequestError
             import json
 
@@ -413,30 +413,30 @@ async def test_on_message_handles_request_error():
             # the helper classmethods assume dicts/strings for 'data'.
             raise RequestError(-32600, err_json)
 
-        def get_workspace(self, *, chat_id: int):
-            del chat_id
+        def get_workspace(self, *, key: ConversationKey):
+            del key
 
-        async def cancel(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def cancel(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def stop(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def stop(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def clear(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def clear(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        def get_permission_policy(self, *, chat_id: int):
-            del chat_id
+        def get_permission_policy(self, *, key: ConversationKey):
+            del key
 
-        async def set_session_permission_mode(self, *, chat_id: int, mode):
-            del chat_id, mode
+        async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+            del key, mode
             return False
 
-        async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-            del chat_id, enabled
+        async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+            del key, enabled
             return False
 
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
@@ -456,38 +456,38 @@ async def test_on_message_handles_request_error():
 
 async def test_on_message_reraises_unrelated_value_error():
     class GenericValueErrorService:
-        async def new_session(self, *, chat_id: int, workspace):
+        async def new_session(self, *, key: ConversationKey, workspace):
             del workspace
-            return f"s-{chat_id}"
+            return f"s-{key}"
 
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-            del chat_id, text, images, files
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+            del key, text, images, files
             raise ValueError("unexpected")
 
-        def get_workspace(self, *, chat_id: int):
-            del chat_id
+        def get_workspace(self, *, key: ConversationKey):
+            del key
 
-        async def cancel(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def cancel(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def stop(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def stop(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        async def clear(self, *, chat_id: int) -> bool:
-            del chat_id
+        async def clear(self, *, key: ConversationKey) -> bool:
+            del key
             return False
 
-        def get_permission_policy(self, *, chat_id: int):
-            del chat_id
+        def get_permission_policy(self, *, key: ConversationKey):
+            del key
 
-        async def set_session_permission_mode(self, *, chat_id: int, mode):
-            del chat_id, mode
+        async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+            del key, mode
             return False
 
-        async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-            del chat_id, enabled
+        async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+            del key, enabled
             return False
 
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
@@ -502,7 +502,7 @@ async def test_on_message_reraises_unrelated_value_error():
 async def test_on_activity_event_without_app_is_noop():
     bridge = make_bridge()
     block = AgentActivityBlock(kind="think", title="x", status="completed", text="y")
-    await bridge.on_activity_event(TEST_CHAT_ID, block)
+    await bridge.on_activity_event(TEST_KEY, block)
 
 
 async def test_on_activity_event_markdown_fallback():
@@ -511,7 +511,7 @@ async def test_on_activity_event_markdown_fallback():
     bridge._app = cast(Application, SimpleNamespace(bot=failing_bot))
     block = AgentActivityBlock(kind="execute", title="Run cmd", status="in_progress", text="")
 
-    await bridge.on_activity_event(TEST_CHAT_ID, block)
+    await bridge.on_activity_event(TEST_KEY, block)
 
     assert failing_bot.sent_messages
     assert "parse_mode" not in failing_bot.sent_messages[-1]
@@ -863,7 +863,7 @@ async def test_on_permission_request_sends_buttons():
     bridge._app = cast(Application, SimpleNamespace(bot=dummy_bot))
 
     request = PermissionRequest(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         request_id="abc123",
         tool_title="Run ls",
         tool_call_id="call-1",
@@ -886,10 +886,10 @@ async def test_on_permission_request_compact_reuses_status_message():
     bridge = make_compact_bridge()
     dummy_bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=dummy_bot))
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
 
     request = PermissionRequest(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         request_id="abc123",
         tool_title="Run ls",
         tool_call_id="call-1",
@@ -912,7 +912,7 @@ async def test_on_permission_request_formats_multiline_run_as_code_block():
     bridge._app = cast(Application, SimpleNamespace(bot=dummy_bot))
 
     request = PermissionRequest(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         request_id="abc-multi",
         tool_title="Run git diff -- README.md \\\n  docs/index.md",
         tool_call_id="call-multi",
@@ -933,7 +933,7 @@ async def test_on_permission_request_markdown_fallback_uses_plain_text():
     bridge._app = cast(Application, SimpleNamespace(bot=failing_bot))
 
     request = PermissionRequest(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         request_id="abc-fallback",
         tool_title="Run ls",
         tool_call_id="call-fallback",
@@ -951,7 +951,7 @@ async def test_on_permission_request_markdown_fallback_uses_plain_text():
 async def test_on_permission_request_without_app_is_noop():
     bridge = make_bridge()
     request = PermissionRequest(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         request_id="noop",
         tool_title="Run ls",
         tool_call_id="call-noop",
@@ -965,8 +965,8 @@ async def test_on_permission_callback_accepts_action():
         def set_permission_request_handler(self, handler):
             del handler
 
-        async def respond_permission_request(self, *, chat_id: int, request_id: str, action: str) -> bool:
-            assert chat_id == TEST_CHAT_ID
+        async def respond_permission_request(self, *, key: ConversationKey, request_id: str, action: str) -> bool:
+            assert key == TEST_KEY
             assert request_id == "req1"
             assert action == "once"
             return True
@@ -995,8 +995,8 @@ async def test_on_permission_callback_preserves_original_entities():
         def set_permission_request_handler(self, handler):
             del handler
 
-        async def respond_permission_request(self, *, chat_id: int, request_id: str, action: str) -> bool:
-            assert chat_id == TEST_CHAT_ID
+        async def respond_permission_request(self, *, key: ConversationKey, request_id: str, action: str) -> bool:
+            assert key == TEST_KEY
             assert request_id == "req-entities"
             assert action == "once"
             return True
@@ -1105,8 +1105,8 @@ async def test_on_permission_callback_expired_request():
         def set_permission_request_handler(self, handler):
             del handler
 
-        async def respond_permission_request(self, *, chat_id: int, request_id: str, action: str) -> bool:
-            del chat_id, request_id, action
+        async def respond_permission_request(self, *, key: ConversationKey, request_id: str, action: str) -> bool:
+            del key, request_id, action
             return False
 
     bridge = TelegramBridge(
@@ -1133,8 +1133,8 @@ async def test_on_permission_callback_fallback_to_clear_markup_on_edit_error():
         def set_permission_request_handler(self, handler):
             del handler
 
-        async def respond_permission_request(self, *, chat_id: int, request_id: str, action: str) -> bool:
-            del chat_id, request_id, action
+        async def respond_permission_request(self, *, key: ConversationKey, request_id: str, action: str) -> bool:
+            del key, request_id, action
             return True
 
     class FailingEditCallbackQuery(DummyCallbackQuery):
@@ -1167,8 +1167,8 @@ async def test_on_permission_callback_uses_query_message_chat_when_effective_cha
         def set_permission_request_handler(self, handler):
             del handler
 
-        async def respond_permission_request(self, *, chat_id: int, request_id: str, action: str) -> bool:
-            assert chat_id == TEST_CHAT_ID
+        async def respond_permission_request(self, *, key: ConversationKey, request_id: str, action: str) -> bool:
+            assert key == TEST_KEY
             assert request_id == "req-chat-fallback"
             assert action == "once"
             return True
@@ -1200,8 +1200,8 @@ async def test_on_permission_callback_handles_unexpected_exception():
         def set_permission_request_handler(self, handler):
             del handler
 
-        async def respond_permission_request(self, *, chat_id: int, request_id: str, action: str) -> bool:
-            del chat_id, request_id, action
+        async def respond_permission_request(self, *, key: ConversationKey, request_id: str, action: str) -> bool:
+            del key, request_id, action
             raise RuntimeError("boom")
 
     bridge = TelegramBridge(
@@ -1298,7 +1298,7 @@ async def test_on_resume_callback_malformed_data_is_rejected(data: str):
     assert callback.answers[-1] == RESUME_INVALID_TEXT
     assert callback.alerts[-1]
     assert service.loaded is None
-    assert TEST_CHAT_ID in bridge._pending_resume_choices_by_chat
+    assert TEST_KEY in bridge._pending_resume_choices_by_key
 
 
 @pytest.mark.parametrize("legacy_data", ["resume|0", "resume|1"])
@@ -1312,7 +1312,7 @@ async def test_on_resume_callback_legacy_index_only_data_loads_nothing(legacy_da
 
     assert callback.answers[-1] == RESUME_INVALID_TEXT
     assert service.loaded is None
-    assert TEST_CHAT_ID in bridge._pending_resume_choices_by_chat
+    assert TEST_KEY in bridge._pending_resume_choices_by_key
 
 
 async def test_on_resume_callback_without_pending_choices_is_expired():
@@ -1377,8 +1377,8 @@ async def test_on_resume_callback_success_consumes_choices_and_double_click_load
     assert "Resumed session: s-resume-2" in callback.edited_text
     assert "Workspace: /tmp/ws2" in callback.edited_text
     assert "Title: Second session" in callback.edited_text
-    assert service.loaded == (TEST_CHAT_ID, "s-resume-2", Path("/tmp/ws2"))
-    assert TEST_CHAT_ID not in bridge._pending_resume_choices_by_chat
+    assert service.loaded == (TEST_KEY, "s-resume-2", Path("/tmp/ws2"))
+    assert TEST_KEY not in bridge._pending_resume_choices_by_key
 
     service.loaded = None
     second = DummyCallbackQuery(data[0])
@@ -1395,11 +1395,11 @@ async def test_on_resume_callback_concurrent_double_click_loads_once():
     class SlowResumeService(ResumeService):
         load_calls = 0
 
-        async def load_session(self, *, chat_id: int, session_id: str, workspace: Path) -> str:
+        async def load_session(self, *, key: ConversationKey, session_id: str, workspace: Path) -> str:
             self.load_calls += 1
             loading.set()
             await release.wait()
-            return await super().load_session(chat_id=chat_id, session_id=session_id, workspace=workspace)
+            return await super().load_session(key=key, session_id=session_id, workspace=workspace)
 
     service = SlowResumeService()
     bridge = make_resume_bridge(service)
@@ -1427,13 +1427,13 @@ async def test_on_resume_callback_failure_keeps_choices_for_retry():
     callback = DummyCallbackQuery(data[0])
     await bridge.on_resume_callback(make_resume_callback_update(callback), make_context())
     assert callback.answers[-1] == "Failed to resume."
-    assert TEST_CHAT_ID in bridge._pending_resume_choices_by_chat
+    assert TEST_KEY in bridge._pending_resume_choices_by_key
 
     service.fail_load = False
     retry = DummyCallbackQuery(data[0])
     await bridge.on_resume_callback(make_resume_callback_update(retry), make_context())
     assert retry.answers[-1] == "Session resumed."
-    assert service.loaded == (TEST_CHAT_ID, "s-resume-1", Path("/tmp/ws1"))
+    assert service.loaded == (TEST_KEY, "s-resume-1", Path("/tmp/ws1"))
 
 
 async def test_on_resume_callback_failure_does_not_restore_over_newer_picker():
@@ -1441,7 +1441,7 @@ async def test_on_resume_callback_failure_does_not_restore_over_newer_picker():
         bridge: TelegramBridge | None = None
         newer_data: list[str] | None = None
 
-        async def load_session(self, *, chat_id: int, session_id: str, workspace: Path) -> str:
+        async def load_session(self, *, key: ConversationKey, session_id: str, workspace: Path) -> str:
             assert self.bridge is not None
             self.newer_data = await open_resume_picker(self.bridge)
             raise DummyLoadFailedError
@@ -1478,13 +1478,13 @@ async def test_on_resume_callback_stale_keyboard_does_not_load_from_newer_list()
     assert stale.alerts[-1]
     assert stale.edited_text is None
     assert service.loaded is None
-    assert TEST_CHAT_ID in bridge._pending_resume_choices_by_chat
+    assert TEST_KEY in bridge._pending_resume_choices_by_key
 
     fresh = DummyCallbackQuery(new_data[0])
     await bridge.on_resume_callback(make_resume_callback_update(fresh), make_context())
 
     assert fresh.answers[-1] == "Session resumed."
-    assert service.loaded == (TEST_CHAT_ID, "s-resume-2", Path("/tmp/ws2"))
+    assert service.loaded == (TEST_KEY, "s-resume-2", Path("/tmp/ws2"))
 
 
 async def test_on_resume_callback_keyboard_from_other_chat_is_not_valid_here():
@@ -1896,7 +1896,7 @@ async def test_scheduled_helpers_cover_running_groups_and_preview_edges(tmp_path
         agent_service=EchoAgentService(SessionRegistry()),
         scheduled_task_store=store,
     )
-    tasks = await bridge._list_visible_scheduled_tasks(chat_id=TEST_CHAT_ID)
+    tasks = await bridge._list_visible_scheduled_tasks(key=TEST_KEY)
     text = bridge._format_scheduled_tasks_text(tasks=tasks)
     keyboard = bridge._scheduled_keyboard(tasks=tasks)
 
@@ -1913,7 +1913,7 @@ async def test_scheduled_helpers_cover_running_groups_and_preview_edges(tmp_path
     assert keyboard.inline_keyboard[-1][0].callback_data == "scheduled|cancel_all|_"
     assert bridge._scheduled_task_preview(running).endswith("...")
     assert bridge._scheduled_task_preview(empty_prompt_task) == "(empty prompt)"
-    assert await no_store_bridge._list_visible_scheduled_tasks(chat_id=TEST_CHAT_ID) == []
+    assert await no_store_bridge._list_visible_scheduled_tasks(key=TEST_KEY) == []
 
 
 async def test_scheduled_keyboard_reserves_space_for_cancel_all(tmp_path: Path):
@@ -1935,7 +1935,7 @@ async def test_scheduled_keyboard_reserves_space_for_cancel_all(tmp_path: Path):
         scheduled_task_store=store,
     )
 
-    tasks = await bridge._list_visible_scheduled_tasks(chat_id=TEST_CHAT_ID)
+    tasks = await bridge._list_visible_scheduled_tasks(key=TEST_KEY)
     keyboard = bridge._scheduled_keyboard(tasks=tasks)
 
     assert keyboard is not None
@@ -2103,7 +2103,7 @@ async def test_send_markdown_to_chat_falls_back_to_plain_when_entity_send_fails(
     failing_bot = FailingMarkdownBot()
     bridge._app = cast(Application, SimpleNamespace(bot=failing_bot))
 
-    await Sender.send_markdown_to_chat(bot=cast(bot_module.Bot, failing_bot), chat_id=TEST_CHAT_ID, text="*bold*")
+    await Sender.send_markdown_to_chat(bot=cast(bot_module.Bot, failing_bot), key=TEST_KEY, text="*bold*")
 
     assert len(failing_bot.sent_messages) == 1
     payload = failing_bot.sent_messages[0]
@@ -2116,7 +2116,7 @@ async def test_send_markdown_to_chat_without_entities_omits_entities_kwarg():
 
     await Sender.send_markdown_to_chat(
         bot=cast(bot_module.Bot, dummy_bot),
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         text="plain text",
     )
 
@@ -2136,7 +2136,7 @@ async def test_send_markdown_to_chat_falls_back_to_plain_when_convert_fails(monk
 
     await Sender.send_markdown_to_chat(
         bot=cast(bot_module.Bot, dummy_bot),
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         text="*bold*",
         reply_markup=InlineKeyboardMarkup([]),
     )
@@ -2156,17 +2156,17 @@ async def test_on_text_ignores_when_message_is_missing():
     assert context.bot.actions == []
 
 
-async def test_chat_id_without_chat_raises():
+async def test_key_without_chat_raises():
     update = cast(Update, SimpleNamespace(effective_chat=None))
     with pytest.raises(ChatRequiredError):
-        TelegramBridge._chat_id(update)
+        TelegramBridge._key(update)
 
 
 async def test_active_session_context_returns_none_when_provider_is_not_callable():
     bridge = make_bridge()
     bridge._agent_service = cast(AgentService, SimpleNamespace(get_active_session_context="invalid"))
 
-    assert bridge._active_session_context(chat_id=TEST_CHAT_ID) is None
+    assert bridge._active_session_context(key=TEST_KEY) is None
 
 
 async def test_build_application_installs_handlers():

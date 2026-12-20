@@ -7,6 +7,7 @@ import os
 import signal
 
 from tests.acp.support import *
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.acp.bounded_reader import BoundedLineReader
 
 PROMPT_MESSAGE_ID = 42
@@ -33,7 +34,7 @@ async def test_new_session_creates_missing_workspace(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    session_id = await service.new_session(chat_id=1, workspace=missing)
+    session_id = await service.new_session(key=ConversationKey(1), workspace=missing)
     assert session_id == "created"
     assert missing.is_dir()
 
@@ -44,7 +45,7 @@ async def test_new_session_rejects_file_workspace(tmp_path: Path):
     invalid.write_text("x")
 
     with pytest.raises(ValueError):
-        await service.new_session(chat_id=1, workspace=invalid)
+        await service.new_session(key=ConversationKey(1), workspace=invalid)
 
 
 async def test_new_session_rejects_process_without_stdio(tmp_path: Path):
@@ -57,7 +58,7 @@ async def test_new_session_rejects_process_without_stdio(tmp_path: Path):
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn)
 
     with pytest.raises(RuntimeError):
-        await service.new_session(chat_id=1, workspace=workspace)
+        await service.new_session(key=ConversationKey(1), workspace=workspace)
 
 
 async def test_acp_service_rejects_non_positive_stdio_limit():
@@ -93,7 +94,7 @@ async def test_new_session_passes_stdio_limit_to_spawner(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     assert limits == [2_000_000]
 
 
@@ -119,7 +120,7 @@ async def test_new_session_times_out_when_agent_does_not_handshake(tmp_path: Pat
     )
 
     with pytest.raises(RuntimeError, match="Timed out waiting for ACP agent handshake"):
-        await service.new_session(chat_id=1, workspace=tmp_path)
+        await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     assert process.terminated
 
 
@@ -144,7 +145,7 @@ async def test_new_session_times_out_during_session_new(tmp_path: Path):
         connector=fake_connect,
     )
     with pytest.raises(RuntimeError, match="Timed out waiting for ACP agent handshake"):
-        await service.new_session(chat_id=1, workspace=tmp_path)
+        await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     assert process.terminated
 
 
@@ -169,17 +170,17 @@ async def test_new_session_and_prompt(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    assert service.get_active_session_context(chat_id=2) is None
+    assert service.get_active_session_context(key=ConversationKey(2)) is None
 
-    session_id = await service.new_session(chat_id=2, workspace=tmp_path)
+    session_id = await service.new_session(key=ConversationKey(2), workspace=tmp_path)
     assert session_id == "real-session"
     assert connection.initialized
     assert connection.cwd == str(tmp_path.resolve())
     assert connection.new_session_mcp_servers == []
-    assert service.get_workspace(chat_id=2) == tmp_path.resolve()
-    assert service.get_active_session_context(chat_id=2) == ("real-session", tmp_path.resolve())
+    assert service.get_workspace(key=ConversationKey(2)) == tmp_path.resolve()
+    assert service.get_active_session_context(key=ConversationKey(2)) == ("real-session", tmp_path.resolve())
 
-    reply = await service.prompt(chat_id=2, text="hi")
+    reply = await service.prompt(key=ConversationKey(2), text="hi")
     assert reply is not None
     assert reply.text == "hello from acp"
     assert connection.prompt_calls == ["real-session"]
@@ -205,12 +206,12 @@ async def test_load_session_and_supports_session_loading(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    loaded_id = await service.load_session(chat_id=2, session_id="loaded-session", workspace=tmp_path)
+    loaded_id = await service.load_session(key=ConversationKey(2), session_id="loaded-session", workspace=tmp_path)
     assert loaded_id == "loaded-session"
     assert connection.cwd == str(tmp_path.resolve())
     assert connection.load_session_mcp_servers == []
-    assert service.get_workspace(chat_id=2) == tmp_path.resolve()
-    assert service.supports_session_loading(chat_id=2) is True
+    assert service.get_workspace(key=ConversationKey(2)) == tmp_path.resolve()
+    assert service.supports_session_loading(key=ConversationKey(2)) is True
 
 
 async def test_service_passes_configured_mcp_servers_to_new_and_load_session(tmp_path: Path):
@@ -236,9 +237,9 @@ async def test_service_passes_configured_mcp_servers_to_new_and_load_session(tmp
         connector=fake_connect,
     )
 
-    await service.new_session(chat_id=2, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(2), workspace=tmp_path)
     assert connection.new_session_mcp_servers == [server]
-    await service.load_session(chat_id=2, session_id="loaded-session", workspace=tmp_path)
+    await service.load_session(key=ConversationKey(2), session_id="loaded-session", workspace=tmp_path)
     assert connection.load_session_mcp_servers == [server]
 
 
@@ -265,11 +266,11 @@ async def test_service_persists_channel_session_mapping(tmp_path: Path):
         connector=fake_connect,
     )
 
-    await service.new_session(chat_id=9, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(9), workspace=tmp_path)
     assert load_session_chat_map(state_file) == {"mapped-session": 9}
     assert load_last_session_id(state_file) == "mapped-session"
 
-    await service.stop(chat_id=9)
+    await service.stop(key=ConversationKey(9))
     assert load_session_chat_map(state_file) == {}
     assert load_last_session_id(state_file) is None
 
@@ -335,7 +336,7 @@ async def test_load_session_rejects_when_capability_is_false(tmp_path: Path):
         connector=fake_connect,
     )
     with pytest.raises(RuntimeError, match="does not support `session/load`"):
-        await service.load_session(chat_id=1, session_id="x", workspace=tmp_path)
+        await service.load_session(key=ConversationKey(1), session_id="x", workspace=tmp_path)
 
 
 async def test_load_session_rejects_file_workspace(tmp_path: Path):
@@ -343,7 +344,7 @@ async def test_load_session_rejects_file_workspace(tmp_path: Path):
     invalid = tmp_path / "not-a-dir"
     invalid.write_text("x")
     with pytest.raises(ValueError):
-        await service.load_session(chat_id=1, session_id="x", workspace=invalid)
+        await service.load_session(key=ConversationKey(1), session_id="x", workspace=invalid)
 
 
 async def test_load_session_replaces_existing_and_shuts_down(tmp_path: Path):
@@ -372,8 +373,8 @@ async def test_load_session_replaces_existing_and_shuts_down(tmp_path: Path):
         connector=fake_connect,
         channel_state_file=state_file,
     )
-    await service.new_session(chat_id=3, workspace=tmp_path)
-    await service.load_session(chat_id=3, session_id="reloaded", workspace=tmp_path)
+    await service.new_session(key=ConversationKey(3), workspace=tmp_path)
+    await service.load_session(key=ConversationKey(3), session_id="reloaded", workspace=tmp_path)
     assert first.terminated
     assert load_session_chat_map(state_file) == {"reloaded": 3}
 
@@ -399,7 +400,7 @@ async def test_load_session_times_out(tmp_path: Path):
         connector=fake_connect,
     )
     with pytest.raises(RuntimeError, match="Timed out waiting for ACP agent handshake"):
-        await service.load_session(chat_id=1, session_id="x", workspace=tmp_path)
+        await service.load_session(key=ConversationKey(1), session_id="x", workspace=tmp_path)
     assert process.terminated
 
 
@@ -438,7 +439,7 @@ async def test_list_resumable_sessions_supported_and_filtered(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    sessions = await service.list_resumable_sessions(chat_id=1, workspace=workspace)
+    sessions = await service.list_resumable_sessions(key=ConversationKey(1), workspace=workspace)
     assert sessions is not None
     assert [item.session_id for item in sessions] == ["s1"]
     assert connection.list_calls
@@ -463,8 +464,8 @@ async def test_list_resumable_sessions_returns_none_when_not_supported(tmp_path:
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    assert await service.list_resumable_sessions(chat_id=1, workspace=tmp_path) is None
-    assert service.supports_session_loading(chat_id=1) is None
+    assert await service.list_resumable_sessions(key=ConversationKey(1), workspace=tmp_path) is None
+    assert service.supports_session_loading(key=ConversationKey(1)) is None
 
 
 async def test_list_resumable_sessions_live_without_list_support_returns_none(tmp_path: Path):
@@ -487,8 +488,8 @@ async def test_list_resumable_sessions_live_without_list_support_returns_none(tm
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=8, workspace=tmp_path)
-    assert await service.list_resumable_sessions(chat_id=8, workspace=tmp_path) is None
+    await service.new_session(key=ConversationKey(8), workspace=tmp_path)
+    assert await service.list_resumable_sessions(key=ConversationKey(8), workspace=tmp_path) is None
 
 
 async def test_list_resumable_sessions_uses_live_connection_branch(tmp_path: Path):
@@ -519,8 +520,8 @@ async def test_list_resumable_sessions_uses_live_connection_branch(tmp_path: Pat
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=7, workspace=tmp_path)
-    sessions = await service.list_resumable_sessions(chat_id=7, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(7), workspace=tmp_path)
+    sessions = await service.list_resumable_sessions(key=ConversationKey(7), workspace=tmp_path)
     assert sessions is not None
     assert sessions[0].session_id == "s-live"
 
@@ -544,12 +545,12 @@ async def test_list_resumable_sessions_returns_none_when_session_capabilities_mi
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    assert await service.list_resumable_sessions(chat_id=1, workspace=tmp_path) is None
+    assert await service.list_resumable_sessions(key=ConversationKey(1), workspace=tmp_path) is None
 
 
 async def test_prompt_without_active_session_returns_none():
     service = AcpAgentService(SessionRegistry(), program="agent", args=[])
-    reply = await service.prompt(chat_id=99, text="hi")
+    reply = await service.prompt(key=ConversationKey(99), text="hi")
     assert reply is None
 
 
@@ -575,9 +576,9 @@ async def test_prompt_wraps_stdio_limit_error(tmp_path: Path, fail_as) -> None:
     service = AcpAgentService(
         SessionRegistry(), program="agent", args=[], stdio_limit=16, spawner=fake_spawn, connector=fake_connect
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     with pytest.raises(AgentOutputLimitExceededError) as excinfo:
-        await service.prompt(chat_id=1, text="oversize")
+        await service.prompt(key=ConversationKey(1), text="oversize")
     assert isinstance(excinfo.value.__cause__, fail_as or ValueError)
 
 
@@ -601,9 +602,9 @@ async def test_prompt_keeps_connection_error_when_no_overflow(tmp_path: Path) ->
     service = AcpAgentService(
         SessionRegistry(), program="agent", args=[], stdio_limit=16, spawner=fake_spawn, connector=fake_connect
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     with pytest.raises(ConnectionError):
-        await service.prompt(chat_id=1, text="not oversize")
+        await service.prompt(key=ConversationKey(1), text="not oversize")
 
 
 async def test_prompt_reraises_unrelated_value_error(tmp_path: Path) -> None:
@@ -620,9 +621,9 @@ async def test_prompt_reraises_unrelated_value_error(tmp_path: Path) -> None:
         return connection
 
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=fake_connect)
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     with pytest.raises(ValueError, match="unexpected"):
-        await service.prompt(chat_id=1, text="boom")
+        await service.prompt(key=ConversationKey(1), text="boom")
 
 
 async def test_prompt_resets_active_auto_approve_on_prompt_error(tmp_path: Path):
@@ -639,12 +640,12 @@ async def test_prompt_resets_active_auto_approve_on_prompt_error(tmp_path: Path)
         return connection
 
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=fake_connect)
-    await service.new_session(chat_id=1, workspace=tmp_path)
-    await service.set_next_prompt_auto_approve(chat_id=1, enabled=True)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
+    await service.set_next_prompt_auto_approve(key=ConversationKey(1), enabled=True)
     with pytest.raises(ValueError, match="unexpected"):
-        await service.prompt(chat_id=1, text="boom")
+        await service.prompt(key=ConversationKey(1), text="boom")
 
-    live = service._live_by_chat[1]
+    live = service._live_by_key[ConversationKey(1)]
     assert live.next_prompt_auto_approve is False
     assert live.active_prompt_auto_approve is False
 
@@ -672,8 +673,8 @@ async def test_prompt_resolves_file_uri_resource_as_image(tmp_path: Path):
         return connection
 
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=fake_connect)
-    await service.new_session(chat_id=1, workspace=workspace)
-    reply = await service.prompt(chat_id=1, text="send image")
+    await service.new_session(key=ConversationKey(1), workspace=workspace)
+    reply = await service.prompt(key=ConversationKey(1), text="send image")
     assert reply is not None
     assert len(reply.images) == 1
     assert reply.images[0].mime_type == "image/png"
@@ -704,8 +705,8 @@ async def test_prompt_resolves_file_uri_resource_as_document(tmp_path: Path):
         return connection
 
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=fake_connect)
-    await service.new_session(chat_id=1, workspace=workspace)
-    reply = await service.prompt(chat_id=1, text="send doc")
+    await service.new_session(key=ConversationKey(1), workspace=workspace)
+    reply = await service.prompt(key=ConversationKey(1), text="send doc")
     assert reply is not None
     assert reply.images == ()
     assert len(reply.files) == 1
@@ -737,8 +738,8 @@ async def test_prompt_reports_warning_for_outside_workspace_file_uri(tmp_path: P
         return connection
 
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=fake_connect)
-    await service.new_session(chat_id=1, workspace=workspace)
-    reply = await service.prompt(chat_id=1, text="send outside")
+    await service.new_session(key=ConversationKey(1), workspace=workspace)
+    reply = await service.prompt(key=ConversationKey(1), text="send outside")
     assert reply is not None
     assert reply.images == ()
     assert reply.files == ()
@@ -769,8 +770,8 @@ async def test_prompt_resolves_percent_encoded_file_uri(tmp_path: Path):
         return connection
 
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=fake_connect)
-    await service.new_session(chat_id=1, workspace=workspace)
-    reply = await service.prompt(chat_id=1, text="send encoded")
+    await service.new_session(key=ConversationKey(1), workspace=workspace)
+    reply = await service.prompt(key=ConversationKey(1), text="send encoded")
     assert reply is not None
     assert len(reply.images) == 1
     assert reply.images[0].mime_type == "image/png"
@@ -796,13 +797,13 @@ async def test_cancel_and_stop_lifecycle(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=7, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(7), workspace=tmp_path)
 
-    assert await service.cancel(chat_id=7)
+    assert await service.cancel(key=ConversationKey(7))
     assert connection.prompt_calls[-1] == "cancel:s1"
-    assert await service.clear(chat_id=7)
-    assert not await service.stop(chat_id=7)
-    assert not await service.cancel(chat_id=7)
+    assert await service.clear(key=ConversationKey(7))
+    assert not await service.stop(key=ConversationKey(7))
+    assert not await service.cancel(key=ConversationKey(7))
 
 
 async def test_permission_policy_session_and_next_prompt(tmp_path: Path):
@@ -825,32 +826,35 @@ async def test_permission_policy_session_and_next_prompt(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=9, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(9), workspace=tmp_path)
 
-    policy = service.get_permission_policy(chat_id=9)
+    policy = service.get_permission_policy(key=ConversationKey(9))
     assert policy is not None
     assert policy.session_mode == "ask"
     assert not policy.next_prompt_auto_approve
 
-    assert await service.set_session_permission_mode(chat_id=9, mode="approve")
-    assert await service.set_next_prompt_auto_approve(chat_id=9, enabled=True)
-    policy = service.get_permission_policy(chat_id=9)
+    assert await service.set_session_permission_mode(key=ConversationKey(9), mode="approve")
+    assert await service.set_next_prompt_auto_approve(key=ConversationKey(9), enabled=True)
+    policy = service.get_permission_policy(key=ConversationKey(9))
     assert policy is not None
     assert policy.session_mode == "approve"
     assert policy.next_prompt_auto_approve
 
-    assert await service.prompt(chat_id=9, text="hello") is not None
+    assert await service.prompt(key=ConversationKey(9), text="hello") is not None
     image = PromptImage(data_base64=base64.b64encode(b"i").decode("ascii"), mime_type="image/png")
     file_text = PromptFile(name="t.txt", text_content="abc")
     file_bin = PromptFile(name="b.bin", data_base64=base64.b64encode(b"bin").decode("ascii"))
-    assert await service.prompt(chat_id=9, text="with files", images=(image,), files=(file_text, file_bin)) is not None
-    policy = service.get_permission_policy(chat_id=9)
+    assert (
+        await service.prompt(key=ConversationKey(9), text="with files", images=(image,), files=(file_text, file_bin))
+        is not None
+    )
+    policy = service.get_permission_policy(key=ConversationKey(9))
     assert policy is not None
     assert not policy.next_prompt_auto_approve
 
-    assert not await service.set_session_permission_mode(chat_id=999, mode="deny")
-    assert not await service.set_next_prompt_auto_approve(chat_id=999, enabled=True)
-    assert service.get_permission_policy(chat_id=999) is None
+    assert not await service.set_session_permission_mode(key=ConversationKey(999), mode="deny")
+    assert not await service.set_next_prompt_auto_approve(key=ConversationKey(999), enabled=True)
+    assert service.get_permission_policy(key=ConversationKey(999)) is None
 
 
 async def test_prompt_without_text_omits_text_block(tmp_path: Path):
@@ -873,9 +877,9 @@ async def test_prompt_without_text_omits_text_block(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     image = PromptImage(data_base64=base64.b64encode(b"img").decode("ascii"), mime_type="image/png")
-    reply = await service.prompt(chat_id=1, text="", images=(image,))
+    reply = await service.prompt(key=ConversationKey(1), text="", images=(image,))
 
     assert reply is not None
     assert connection.last_prompt_blocks is not None
@@ -903,7 +907,7 @@ async def test_decide_permission_states(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     option = PermissionOption(kind="allow_once", name="Allow once", option_id="opt")
 
     tool_call = ToolCall(title="run", tool_call_id="tc")
@@ -917,7 +921,7 @@ async def test_decide_permission_states(tmp_path: Path):
     asked_mode = await service._decide_permission("perm", [option], tool_call)
     assert asked_mode.outcome.outcome == "cancelled"
 
-    live = service._live_by_chat[1]
+    live = service._live_by_key[ConversationKey(1)]
     live.permission_mode = "approve"
     approved_session = await service._decide_permission("perm", [option], tool_call)
     assert approved_session.outcome.outcome == "selected"
@@ -952,11 +956,11 @@ async def test_decide_permission_ask_mode_with_handler(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     async def handler(request):
         captured.append((request.request_id, request.available_actions))
-        await service.respond_permission_request(chat_id=1, request_id=request.request_id, action="once")
+        await service.respond_permission_request(key=ConversationKey(1), request_id=request.request_id, action="once")
 
     service.set_permission_request_handler(handler)
     option = PermissionOption(kind="allow_once", name="Allow once", option_id="opt")
@@ -988,24 +992,24 @@ async def test_respond_permission_request_always_enables_session_approve(tmp_pat
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     async def handler(request):
-        await service.respond_permission_request(chat_id=1, request_id=request.request_id, action="always")
+        await service.respond_permission_request(key=ConversationKey(1), request_id=request.request_id, action="always")
 
     service.set_permission_request_handler(handler)
     option = PermissionOption(kind="allow_always", name="Always", option_id="opt-always")
     tool_call = ToolCall(title="run", tool_call_id="tc-always")
     response = await service._decide_permission("always", [option], tool_call)
     assert response.outcome.outcome == "selected"
-    policy = service.get_permission_policy(chat_id=1)
+    policy = service.get_permission_policy(key=ConversationKey(1))
     assert policy is not None
     assert policy.session_mode == "approve"
 
 
 async def test_respond_permission_request_rejects_unknown_request(tmp_path: Path):
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], default_permission_mode="ask")
-    assert not await service.respond_permission_request(chat_id=1, request_id="missing", action="deny")
+    assert not await service.respond_permission_request(key=ConversationKey(1), request_id="missing", action="deny")
 
 
 async def test_respond_permission_request_rejects_unavailable_action(tmp_path: Path):
@@ -1014,7 +1018,7 @@ async def test_respond_permission_request_rejects_unavailable_action(tmp_path: P
     future: asyncio.Future[RequestPermissionResponse] = asyncio.get_running_loop().create_future()
     service._pending_permissions["req-1"] = _PendingPermission(
         request_id="req-1",
-        chat_id=1,
+        key=ConversationKey(1),
         acp_session_id="s-1",
         tool_title="Run",
         tool_call_id="tc-1",
@@ -1022,7 +1026,7 @@ async def test_respond_permission_request_rejects_unavailable_action(tmp_path: P
         future=future,
     )
 
-    accepted = await service.respond_permission_request(chat_id=1, request_id="req-1", action="always")
+    accepted = await service.respond_permission_request(key=ConversationKey(1), request_id="req-1", action="always")
     assert accepted is False
     assert not future.done()
 
@@ -1047,8 +1051,8 @@ async def test_decide_permission_auto_approve_supports_allow_always_only(tmp_pat
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
-    live = service._live_by_chat[1]
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
+    live = service._live_by_key[ConversationKey(1)]
     live.permission_mode = "approve"
 
     option = PermissionOption(kind="allow_always", name="Always", option_id="opt-always")
@@ -1077,20 +1081,20 @@ async def test_stop_cancels_pending_permission_requests(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=7, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(7), workspace=tmp_path)
 
     async def scenario() -> None:
         future: asyncio.Future[RequestPermissionResponse] = asyncio.get_running_loop().create_future()
         service._pending_permissions["req"] = _PendingPermission(
             request_id="req",
-            chat_id=7,
+            key=ConversationKey(7),
             acp_session_id="pending",
             tool_title="run",
             tool_call_id="tc",
             options=(),
             future=future,
         )
-        assert await service.stop(chat_id=7)
+        assert await service.stop(key=ConversationKey(7))
         assert future.done()
         assert future.result().outcome.outcome == "cancelled"
 
@@ -1117,7 +1121,7 @@ async def test_decide_permission_timeout_returns_cancelled(tmp_path: Path, monke
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     async def handler(request):
         del request
@@ -1187,7 +1191,7 @@ async def test_report_permission_event_respects_output_mode(caplog: pytest.LogCa
 async def test_forward_activity_event_routes_to_matching_chat(tmp_path: Path):
     process = FakeProcess()
     connection = FakeConnection(session_id="activity-session")
-    received: list[tuple[int, AgentActivityBlock]] = []
+    received: list[tuple[ConversationKey, AgentActivityBlock]] = []
 
     async def fake_spawn(program: str, *args: str, **kwargs):
         del program, args, kwargs
@@ -1198,11 +1202,11 @@ async def test_forward_activity_event_routes_to_matching_chat(tmp_path: Path):
         connection.client = client
         return connection
 
-    async def capture(chat_id: int, block: AgentActivityBlock) -> None:
-        received.append((chat_id, block))
+    async def capture(key: ConversationKey, block: AgentActivityBlock) -> None:
+        received.append((key, block))
 
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=fake_connect)
-    await service.new_session(chat_id=7, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(7), workspace=tmp_path)
 
     block = AgentActivityBlock(kind="think", title="t", status="completed", text="x")
     await service._forward_activity_event("activity-session", block)
@@ -1213,7 +1217,7 @@ async def test_forward_activity_event_routes_to_matching_chat(tmp_path: Path):
     assert received == []
 
     await service._forward_activity_event("activity-session", block)
-    assert received == [(7, block)]
+    assert received == [(ConversationKey(7), block)]
 
 
 async def test_new_session_replaces_previous_and_shuts_down(tmp_path: Path, monkeypatch):
@@ -1242,8 +1246,8 @@ async def test_new_session_replaces_previous_and_shuts_down(tmp_path: Path, monk
         connector=fake_connect,
         channel_state_file=state_file,
     )
-    await service.new_session(chat_id=5, workspace=tmp_path)
-    await service.new_session(chat_id=5, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(5), workspace=tmp_path)
+    await service.new_session(key=ConversationKey(5), workspace=tmp_path)
 
     assert first.terminated
     assert not second.terminated
@@ -1287,7 +1291,7 @@ async def test_new_session_passes_start_new_session_to_spawner(tmp_path: Path):
         spawner=fake_spawn,
         connector=fake_connect,
     )
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     assert spawn_kwargs[0].get("start_new_session") is True
 
 

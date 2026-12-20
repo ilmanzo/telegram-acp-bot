@@ -141,7 +141,7 @@ The queued notice is updated to `✅ Sent.` so chat state matches what happened.
 
 If the current task finishes naturally before you press the button, your queued message runs automatically and the button is removed (pressing it after that shows "This message is no longer queued." with no side effects).
 
-Only one message is queued per chat. If you send another message while the first one is still queued, the newer message replaces the older one: the older notice changes to `↪️ Replaced by a newer message. This one was not sent.`, its **Send now** button is removed, and only the newer message runs. Send them one at a time (or combine them in one message) if you need both.
+Only one message is queued per conversation (chat or topic). If you send another message while the first one is still queued, the newer message replaces the older one: the older notice changes to `↪️ Replaced by a newer message. This one was not sent.`, its **Send now** button is removed, and only the newer message runs. Send them one at a time (or combine them in one message) if you need both.
 
 The same applies when the busy task is a scheduled prompt or when a prompt fails with an unexpected error: once the chat is free again, your queued message runs automatically.
 
@@ -261,9 +261,31 @@ That path replies with:
 Session resumed: <session_id> in <workspace>
 ```
 
+(groups-and-topics)=
+## 11. Use the bot in a group or a forum topic
+
+Add the bot to a group and talk to it there. In a group with **topics** (a forum), every topic is its own conversation with its own session, workspace, busy queue, `/mode` and scheduled tasks. Two topics of the same group never share state, and the bot always answers in the topic that asked.
+
+```text
+/new /home/user/api        # in topic "API": this topic works on the API repository
+/new /home/user/website    # in topic "Website": a different session, running at the same time
+/session                   # in any topic: shows that topic's workspace
+```
+
+Rules to keep in mind:
+
+- **One session per conversation.** A private chat, a group without topics and the *General* topic of a forum each count as one conversation, and each topic is another. Every allowed user who writes in that conversation talks to the **same** agent session, with the same permission mode. Replies to one person's prompt are visible to everyone in the group.
+- **Only allowed users are served.** `TELEGRAM_ALLOWED_USER_IDS` and `TELEGRAM_ALLOWED_USERNAMES` ({term}`TELEGRAM_ALLOWED_USER_IDS`, {term}`TELEGRAM_ALLOWED_USERNAMES`) apply to the person who writes, not to the group. Messages, commands and inline buttons (permission requests, *Send now*, the `/resume` picker, `/scheduled` buttons) from anyone else are ignored without any reply, so the bot does not reveal itself or spam the group. In a private chat a refused user still gets `Access denied for this bot.`
+- **Set an allowlist before adding the bot to a group.** With no allowlist the bot serves everybody, and in a group that means every member can drive an agent that can read and write files and run commands in your workspace. An allowed user in a group also lets the other allowed users of that group see, queue behind and approve what the agent is doing. Only add the bot to groups of people who may share that access.
+- **Privacy mode.** By default Telegram only delivers to a bot in a group the commands addressed to it (`/new@your_bot`, or a plain `/new` when the bot was the last bot to write in the group), replies to the bot's own messages and a few service updates. Other messages are never delivered, so the bot cannot see them. The bot receives every message if you turn privacy mode off in BotFather (`/setprivacy` → *Disable*) and then remove and re-add the bot to the group, or if the bot is a group admin. In that case **every message of an allowed user is sent to the agent**, so keep privacy mode on unless the group is a dedicated workspace.
+- **Commands.** `/cmd@your_bot` works like `/cmd`, and a command addressed to another bot is ignored.
+- **Scheduled tasks** created in a topic reply in that topic, and `/scheduled` lists and cancels only that topic's tasks. The limit of pending tasks ({term}`ACP_MAX_SCHEDULED_TASKS_PER_CHAT`) counts the whole group, not each topic.
+- **`/restart` is global.** It relaunches the whole bot process, so it affects every chat and topic, not just the one that sent it.
+- **Workspace roots** ({ref}`workspace-roots`) are unchanged: they apply to every conversation alike.
+
 ## Notes
 
-- Session scope is per Telegram chat.
+- Session scope is per Telegram conversation: a private chat, a group, or one topic of a forum group (see {ref}`groups-and-topics`).
 - The first prompt creates a session implicitly when none is active (including after `/restart`).
 - `/new` replaces the active session for that chat and is intended for explicitly switching to another workspace/session.
 - `/resume` is ACP-native (`session/list` + `session/load`) and depends on agent capabilities.
@@ -271,13 +293,14 @@ Session resumed: <session_id> in <workspace>
   For example, `/stop` sent while a slow `/new` is starting waits for it and then stops the new session.
 - When a session is replaced, its pending permission prompts are cancelled (their buttons stop working)
   and a prompt still running on it is aborted.
-- `/mode` is stored per Telegram chat, so different chats can use different activity modes.
+- `/mode` is stored per conversation, so different chats and different topics can use different activity modes.
 
 ## Logging and traceability
 
 Every application log line includes contextual identifiers:
 
 - `chat_id`: Telegram chat id.
+- `thread_id`: forum topic id (only present inside a topic).
 - `session_id`: ACP session id (when a session is active).
 - `prompt_cycle_id`: per-prompt cycle/task id generated for each incoming user prompt.
 

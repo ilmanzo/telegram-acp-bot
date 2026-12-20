@@ -14,6 +14,7 @@ from telegram_acp_bot.acp.models import (
     PromptImage,
     ResumableSession,
 )
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.core.session_registry import SessionRegistry
 
 
@@ -22,29 +23,29 @@ class EchoAgentService:
 
     def __init__(self, registry: SessionRegistry) -> None:
         self._registry = registry
-        self._session_permission_mode: dict[int, PermissionMode] = {}
-        self._next_prompt_auto_approve: dict[int, bool] = {}
+        self._session_permission_mode: dict[ConversationKey, PermissionMode] = {}
+        self._next_prompt_auto_approve: dict[ConversationKey, bool] = {}
         self._permission_prompt_handler: Callable[[PermissionRequest], Awaitable[None]] | None = None
-        self._activity_event_handler: Callable[[int, AgentActivityBlock], Awaitable[None]] | None = None
+        self._activity_event_handler: Callable[[ConversationKey, AgentActivityBlock], Awaitable[None]] | None = None
 
-    async def new_session(self, *, chat_id: int, workspace: Path) -> str:
+    async def new_session(self, *, key: ConversationKey, workspace: Path) -> str:
         workspace = self._prepare_workspace(workspace)
-        session = self._registry.create_or_replace(chat_id=chat_id, workspace=workspace)
-        self._session_permission_mode[chat_id] = "ask"
-        self._next_prompt_auto_approve[chat_id] = False
+        session = self._registry.create_or_replace(key=key, workspace=workspace)
+        self._session_permission_mode[key] = "ask"
+        self._next_prompt_auto_approve[key] = False
         return session.session_id
 
-    async def load_session(self, *, chat_id: int, session_id: str, workspace: Path) -> str:
+    async def load_session(self, *, key: ConversationKey, session_id: str, workspace: Path) -> str:
         del session_id
-        return await self.new_session(chat_id=chat_id, workspace=workspace)
+        return await self.new_session(key=key, workspace=workspace)
 
     async def list_resumable_sessions(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         workspace: Path | None = None,
     ) -> tuple[ResumableSession, ...] | None:
-        session = self._registry.get(chat_id)
+        session = self._registry.get(key)
         if session is None:
             return ()
         normalized_workspace = self._normalize_workspace(workspace)
@@ -62,12 +63,12 @@ class EchoAgentService:
     async def prompt(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         text: str,
         images: tuple[PromptImage, ...] = (),
         files: tuple[PromptFile, ...] = (),
     ) -> AgentReply | None:
-        session = self._registry.get(chat_id)
+        session = self._registry.get(key)
         if session is None:
             return None
 
@@ -75,52 +76,52 @@ class EchoAgentService:
         short_id = session.session_id.split("-", maxsplit=1)[0]
         return AgentReply(text=f"[{short_id}] {text}{media_hint}".strip())
 
-    def get_workspace(self, *, chat_id: int) -> Path | None:
-        session = self._registry.get(chat_id)
+    def get_workspace(self, *, key: ConversationKey) -> Path | None:
+        session = self._registry.get(key)
         return None if session is None else session.workspace
 
-    def get_active_session_context(self, *, chat_id: int) -> tuple[str, Path] | None:
-        session = self._registry.get(chat_id)
+    def get_active_session_context(self, *, key: ConversationKey) -> tuple[str, Path] | None:
+        session = self._registry.get(key)
         if session is None:
             return None
         return session.session_id, session.workspace
 
-    def supports_session_loading(self, *, chat_id: int) -> bool | None:
-        del chat_id
+    def supports_session_loading(self, *, key: ConversationKey) -> bool | None:
+        del key
         return True
 
-    async def cancel(self, *, chat_id: int) -> bool:
-        return self._registry.get(chat_id) is not None
+    async def cancel(self, *, key: ConversationKey) -> bool:
+        return self._registry.get(key) is not None
 
-    async def stop(self, *, chat_id: int) -> bool:
-        if self._registry.get(chat_id) is None:
+    async def stop(self, *, key: ConversationKey) -> bool:
+        if self._registry.get(key) is None:
             return False
-        self._registry.clear(chat_id)
-        self._session_permission_mode.pop(chat_id, None)
-        self._next_prompt_auto_approve.pop(chat_id, None)
+        self._registry.clear(key)
+        self._session_permission_mode.pop(key, None)
+        self._next_prompt_auto_approve.pop(key, None)
         return True
 
-    async def clear(self, *, chat_id: int) -> bool:
-        return await self.stop(chat_id=chat_id)
+    async def clear(self, *, key: ConversationKey) -> bool:
+        return await self.stop(key=key)
 
-    def get_permission_policy(self, *, chat_id: int) -> PermissionPolicy | None:
-        if self._registry.get(chat_id) is None:
+    def get_permission_policy(self, *, key: ConversationKey) -> PermissionPolicy | None:
+        if self._registry.get(key) is None:
             return None
         return PermissionPolicy(
-            session_mode=self._session_permission_mode.get(chat_id, "deny"),
-            next_prompt_auto_approve=self._next_prompt_auto_approve.get(chat_id, False),
+            session_mode=self._session_permission_mode.get(key, "deny"),
+            next_prompt_auto_approve=self._next_prompt_auto_approve.get(key, False),
         )
 
-    async def set_session_permission_mode(self, *, chat_id: int, mode: PermissionMode) -> bool:
-        if self._registry.get(chat_id) is None:
+    async def set_session_permission_mode(self, *, key: ConversationKey, mode: PermissionMode) -> bool:
+        if self._registry.get(key) is None:
             return False
-        self._session_permission_mode[chat_id] = mode
+        self._session_permission_mode[key] = mode
         return True
 
-    async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool) -> bool:
-        if self._registry.get(chat_id) is None:
+    async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool) -> bool:
+        if self._registry.get(key) is None:
             return False
-        self._next_prompt_auto_approve[chat_id] = enabled
+        self._next_prompt_auto_approve[key] = enabled
         return True
 
     def set_permission_request_handler(
@@ -131,18 +132,18 @@ class EchoAgentService:
 
     def set_activity_event_handler(
         self,
-        handler: Callable[[int, AgentActivityBlock], Awaitable[None]] | None,
+        handler: Callable[[ConversationKey, AgentActivityBlock], Awaitable[None]] | None,
     ) -> None:
         self._activity_event_handler = handler
 
     async def respond_permission_request(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         request_id: str,
         action: PermissionDecisionAction,
     ) -> bool:
-        del chat_id, request_id, action
+        del key, request_id, action
         return False
 
     @staticmethod

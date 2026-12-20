@@ -12,6 +12,7 @@ from telegram_acp_bot.mcp.state import (
     load_last_session_id,
     load_prompt_message_id,
     load_session_chat_map,
+    load_session_thread_map,
 )
 
 
@@ -21,6 +22,8 @@ class RequestContext:
     chat_id: int
     session_id: str
     prompt_message_id: int | None
+    thread_id: int | None = None
+    """Forum topic of the session's conversation, `None` outside topics."""
 
 
 def resolve_request_context(*, session_id: str | None) -> RequestContext | str:
@@ -60,4 +63,5 @@ def resolve_request_context(*, session_id: str | None) -> RequestContext | str:
         chat_id=chat_id,
         session_id=selected_session_id,
         prompt_message_id=load_prompt_message_id(state_file, selected_session_id),
+        thread_id=load_session_thread_map(state_file).get(selected_session_id),
     )

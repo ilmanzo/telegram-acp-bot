@@ -35,25 +35,40 @@ def load_session_chat_map(path: Path) -> dict[str, int]:
     return {key: value for key, value in sessions.items() if isinstance(key, str) and isinstance(value, int)}
 
 
+def load_session_thread_map(path: Path) -> dict[str, int]:
+    """Load `session_id -> message_thread_id` for sessions bound to a forum topic.
+
+    Sessions of private chats, groups without topics and the General topic have no entry.
+    State files written before topic support have no `threads` key and load as empty.
+    """
+
+    return _clean_int_map(_load_raw_state(path).get("threads"))
+
+
 def load_prompt_message_id(path: Path, session_id: str) -> int | None:
     """Load the active Telegram prompt message id for an ACP session."""
 
-    prompt_message_ids = _clean_prompt_message_ids(_load_raw_state(path).get("prompt_message_ids"))
+    prompt_message_ids = _clean_int_map(_load_raw_state(path).get("prompt_message_ids"))
     value = prompt_message_ids.get(session_id)
     return value if isinstance(value, int) else None
 
 
-def save_session_chat_map(path: Path, mapping: dict[str, int]) -> None:
-    """Persist `session_id -> chat_id` mapping atomically."""
+def save_session_chat_map(path: Path, mapping: dict[str, int], threads: dict[str, int] | None = None) -> None:
+    """Persist `session_id -> chat_id` mapping atomically.
+
+    `threads` maps sessions to forum topics and is written in the same step as `mapping`, so a
+    reader never sees a session without its topic. `None` keeps the stored topics of the
+    sessions that remain in `mapping`.
+    """
 
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = _load_raw_state(path)
-    payload: dict[str, object] = {"sessions": mapping}
-    if isinstance(existing.get("last_session_id"), str):
-        payload["last_session_id"] = existing["last_session_id"]
-    prompt_message_ids = _clean_prompt_message_ids(existing.get("prompt_message_ids"))
-    if prompt_message_ids:
-        payload["prompt_message_ids"] = prompt_message_ids
+    stored_threads = _clean_int_map(existing.get("threads")) if threads is None else threads
+    payload = _state_payload(existing, sessions=mapping)
+    payload.pop("threads", None)
+    kept_threads = {session_id: thread for session_id, thread in stored_threads.items() if session_id in mapping}
+    if kept_threads:
+        payload["threads"] = kept_threads
     _write_json_atomic(path, payload)
 
 
@@ -68,14 +83,10 @@ def save_last_session_id(path: Path, session_id: str | None) -> None:
     """Persist the last active session id while keeping session mappings."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    existing = _load_raw_state(path)
-    sessions = existing.get("sessions")
-    payload: dict[str, object] = {"sessions": sessions if isinstance(sessions, dict) else {}}
+    payload = _state_payload(_load_raw_state(path))
+    payload.pop("last_session_id", None)
     if session_id is not None:
         payload["last_session_id"] = session_id
-    prompt_message_ids = _clean_prompt_message_ids(existing.get("prompt_message_ids"))
-    if prompt_message_ids:
-        payload["prompt_message_ids"] = prompt_message_ids
     _write_json_atomic(path, payload)
 
 
@@ -84,19 +95,37 @@ def save_prompt_message_id(path: Path, session_id: str, message_id: int | None) 
 
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = _load_raw_state(path)
-    sessions = existing.get("sessions")
-    payload: dict[str, object] = {"sessions": sessions if isinstance(sessions, dict) else {}}
-    if isinstance(existing.get("last_session_id"), str):
-        payload["last_session_id"] = existing["last_session_id"]
-
-    prompt_message_ids = _clean_prompt_message_ids(existing.get("prompt_message_ids"))
+    payload = _state_payload(existing)
+    prompt_message_ids = _clean_int_map(existing.get("prompt_message_ids"))
     if message_id is None:
         prompt_message_ids.pop(session_id, None)
     else:
         prompt_message_ids[session_id] = message_id
+    payload.pop("prompt_message_ids", None)
     if prompt_message_ids:
         payload["prompt_message_ids"] = prompt_message_ids
     _write_json_atomic(path, payload)
+
+
+def _state_payload(existing: dict[str, object], *, sessions: dict[str, int] | None = None) -> dict[str, object]:
+    """Rebuild the state payload from `existing`, dropping anything malformed.
+
+    `sessions` replaces the stored session mapping when given.
+    """
+
+    stored_sessions = existing.get("sessions")
+    payload: dict[str, object] = {
+        "sessions": sessions if sessions is not None else (stored_sessions if isinstance(stored_sessions, dict) else {})
+    }
+    if isinstance(existing.get("last_session_id"), str):
+        payload["last_session_id"] = existing["last_session_id"]
+    prompt_message_ids = _clean_int_map(existing.get("prompt_message_ids"))
+    if prompt_message_ids:
+        payload["prompt_message_ids"] = prompt_message_ids
+    threads = _clean_int_map(existing.get("threads"))
+    if threads:
+        payload["threads"] = threads
+    return payload
 
 
 def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
@@ -125,7 +154,7 @@ def _load_raw_state(path: Path) -> dict[str, object]:
     return raw if isinstance(raw, dict) else {}
 
 
-def _clean_prompt_message_ids(raw: object) -> dict[str, int]:
+def _clean_int_map(raw: object) -> dict[str, int]:
     if not isinstance(raw, dict):
         return {}
     return {key: value for key, value in raw.items() if isinstance(key, str) and isinstance(value, int)}

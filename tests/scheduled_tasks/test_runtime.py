@@ -17,6 +17,7 @@ from telegram_acp_bot.acp.models import (
     FilePayload,
     ImagePayload,
 )
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.scheduled_tasks import (
     ScheduledTask,
     ScheduledTaskDeferredError,
@@ -34,7 +35,7 @@ from telegram_acp_bot.telegram.bot import AgentService, Application
 from telegram_acp_bot.telegram.bridge import TelegramBridge
 from telegram_acp_bot.telegram.config import make_config
 from telegram_acp_bot.telegram.sender import Sender
-from tests.telegram.support import TEST_CHAT_ID, DummyBot, make_context, make_update
+from tests.telegram.support import TEST_CHAT_ID, TEST_KEY, DummyBot, make_context, make_update
 from tests.telegram.support import DummyMessage as DummyBotMessage
 
 pytestmark = pytest.mark.asyncio
@@ -47,20 +48,20 @@ class ScheduledPromptService:
     def __init__(self, *, active: bool = True, reply_text: str = "Scheduled reply") -> None:
         self._active = active
         self._reply_text = reply_text
-        self.prompt_calls: list[tuple[int, str]] = []
+        self.prompt_calls: list[tuple[ConversationKey, str]] = []
 
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
         del images, files
-        self.prompt_calls.append((chat_id, text))
+        self.prompt_calls.append((key, text))
         return SimpleNamespace(text=self._reply_text, images=(), files=())
 
-    def get_active_session_context(self, *, chat_id: int):
+    def get_active_session_context(self, *, key: ConversationKey):
         if not self._active:
             return None
         return ("session-1", Path("/tmp/workspace"))
 
-    def get_workspace(self, *, chat_id: int):
-        del chat_id
+    def get_workspace(self, *, key: ConversationKey):
+        del key
         return Path("/tmp/workspace")
 
 
@@ -69,14 +70,14 @@ class FailingScheduledService(ScheduledPromptService):
         super().__init__()
         self._exc = exc
 
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-        del chat_id, text, images, files
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+        del key, text, images, files
         raise self._exc
 
 
 class EmptyReplyScheduledService(ScheduledPromptService):
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-        del chat_id, text, images, files
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+        del key, text, images, files
 
 
 class FakeScheduler:
@@ -133,6 +134,7 @@ def make_task(  # noqa: PLR0913
     return ScheduledTask(
         id=task_id,
         chat_id=TEST_CHAT_ID,
+        message_thread_id=None,
         session_id=session_id,
         anchor_message_id=anchor_message_id,
         mode=mode,
@@ -552,7 +554,7 @@ async def test_execute_scheduled_prompt_replies_to_anchor_message():
         make_task(mode="prompt_agent", prompt_text="check again", notify_text=None),
     )
 
-    assert service.prompt_calls == [(TEST_CHAT_ID, "check again")]
+    assert service.prompt_calls == [(TEST_KEY, "check again")]
     assert bot.actions == [(TEST_CHAT_ID, "typing")]
     assert bot.sent_messages[-1]["text"] == "Scheduled reply"
     assert bot.sent_messages[-1]["reply_to_message_id"] == ANCHOR_MESSAGE_ID
@@ -576,7 +578,7 @@ async def test_dispatch_reply_binds_unanchored_scheduled_tasks(tmp_path: Path):
     )
     update = cast(Update, SimpleNamespace(message=DummyBotMessage("schedule", message_id=10)))
 
-    await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=AgentReply(text="Scheduled for later"))
+    await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=AgentReply(text="Scheduled for later"))
 
     stored = store.get_task(task.id)
     assert stored is not None
@@ -597,7 +599,7 @@ async def test_bind_pending_scheduled_tasks_logs_and_continues_on_store_error(mo
     )
     log_exception = mocker.patch("telegram_acp_bot.telegram.bridge.logger.exception")
 
-    await bridge._bind_pending_scheduled_tasks(chat_id=TEST_CHAT_ID, anchor_message_id=ANCHOR_MESSAGE_ID)
+    await bridge._bind_pending_scheduled_tasks(key=TEST_KEY, anchor_message_id=ANCHOR_MESSAGE_ID)
 
     log_exception.assert_called_once()
 
@@ -609,8 +611,8 @@ async def test_user_message_queued_during_scheduled_prompt_runs_afterwards():
             self.started = asyncio.Event()
             self.gate = asyncio.Event()
 
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-            self.prompt_calls.append((chat_id, text))
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+            self.prompt_calls.append((key, text))
             self.started.set()
             await self.gate.wait()
             return SimpleNamespace(text=f"done:{text}", images=(), files=())
@@ -629,16 +631,16 @@ async def test_user_message_queued_during_scheduled_prompt_runs_afterwards():
     )
     await service.started.wait()
     await bridge.on_message(update, make_context(application=SimpleNamespace(bot=bot)))
-    assert TEST_CHAT_ID in bridge._prompt_queue.pending_by_chat
+    assert TEST_KEY in bridge._prompt_queue.pending_by_key
 
     service.gate.set()
     await scheduled
     await asyncio.gather(*bridge._prompt_queue.drain_tasks)
 
-    assert service.prompt_calls == [(TEST_CHAT_ID, "scheduled"), (TEST_CHAT_ID, "queued")]
+    assert service.prompt_calls == [(TEST_KEY, "scheduled"), (TEST_KEY, "queued")]
     assert update.message.replies[-1] == "done:queued"
-    assert TEST_CHAT_ID not in bridge._prompt_queue.pending_by_chat
-    assert not bridge._prompt_queue.lock(TEST_CHAT_ID).locked()
+    assert TEST_KEY not in bridge._prompt_queue.pending_by_key
+    assert not bridge._prompt_queue.lock(TEST_KEY).locked()
 
 
 async def test_execute_scheduled_prompt_defers_while_chat_is_busy():
@@ -650,7 +652,7 @@ async def test_execute_scheduled_prompt_defers_while_chat_is_busy():
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
 
-    lock = bridge._prompt_queue.lock(TEST_CHAT_ID)
+    lock = bridge._prompt_queue.lock(TEST_KEY)
     await lock.acquire()
     try:
         with pytest.raises(ScheduledTaskDeferredError):
@@ -825,7 +827,7 @@ async def test_send_agent_reply_to_chat_requires_running_app():
 
     with pytest.raises(ScheduledTaskExecutionError, match="application is not running"):
         await bridge._send_agent_reply_to_chat(
-            chat_id=TEST_CHAT_ID,
+            key=TEST_KEY,
             reply_to_message_id=ANCHOR_MESSAGE_ID,
             reply=AgentReply(text="hello"),
         )
@@ -855,7 +857,7 @@ async def test_send_agent_reply_to_chat_sends_attachments_and_text():
     )
 
     await bridge._send_agent_reply_to_chat(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         reply_to_message_id=ANCHOR_MESSAGE_ID,
         reply=reply,
     )
@@ -870,10 +872,8 @@ async def test_send_image_and_file_to_chat_without_reply_target():
     image = ImagePayload(data_base64=base64.b64encode(b"img").decode("ascii"), mime_type="image/jpeg")
     file_payload = FilePayload(name="note.txt", data_base64=base64.b64encode(b"payload").decode("ascii"))
 
-    await Sender.send_image(Sender.chat(cast("bot_module.Bot", bot), TEST_CHAT_ID, reply_to_message_id=None), image)
-    await Sender.send_file(
-        Sender.chat(cast("bot_module.Bot", bot), TEST_CHAT_ID, reply_to_message_id=None), file_payload
-    )
+    await Sender.send_image(Sender.chat(cast("bot_module.Bot", bot), TEST_KEY, reply_to_message_id=None), image)
+    await Sender.send_file(Sender.chat(cast("bot_module.Bot", bot), TEST_KEY, reply_to_message_id=None), file_payload)
 
     assert "reply_to_message_id" not in bot.sent_photos[-1]
     assert "reply_to_message_id" not in bot.sent_documents[-1]
@@ -883,7 +883,7 @@ async def test_send_file_to_chat_uses_empty_payload_when_no_content():
     bot = DummyBot()
     file_payload = FilePayload(name="empty.bin")
 
-    await Sender.send_file(Sender.chat(cast(bot_module.Bot, bot), TEST_CHAT_ID, reply_to_message_id=None), file_payload)
+    await Sender.send_file(Sender.chat(cast(bot_module.Bot, bot), TEST_KEY, reply_to_message_id=None), file_payload)
 
     assert bot.sent_documents[-1]["chat_id"] == TEST_CHAT_ID
 
@@ -891,7 +891,7 @@ async def test_send_file_to_chat_uses_empty_payload_when_no_content():
 async def test_chat_target_text_handles_reply_target_with_entities():
     bot = DummyBot()
 
-    await Sender.chat(cast(bot_module.Bot, bot), TEST_CHAT_ID, reply_to_message_id=ANCHOR_MESSAGE_ID).text(
+    await Sender.chat(cast(bot_module.Bot, bot), TEST_KEY, reply_to_message_id=ANCHOR_MESSAGE_ID).text(
         "hello", entities=[]
     )
 
@@ -1007,10 +1007,10 @@ async def test_on_activity_event_ignores_suppressed_chat():
     )
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    bridge._suppressed_activity_chats.add(TEST_CHAT_ID)
+    bridge._suppressed_activity_keys.add(TEST_KEY)
 
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="execute", title="Run", status="in_progress"),
     )
 

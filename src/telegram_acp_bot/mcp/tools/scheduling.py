@@ -87,6 +87,7 @@ async def schedule_task(  # noqa: PLR0911,PLR0913
     try:
         task = store.create_task(
             chat_id=context.chat_id,
+            message_thread_id=context.thread_id,
             session_id=context.session_id,
             mode=cast(ScheduledTaskMode, mode),
             prompt_text=prompt_text,

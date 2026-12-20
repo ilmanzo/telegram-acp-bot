@@ -11,9 +11,10 @@ from typing import Any, Protocol, cast
 from rich.logging import RichHandler
 from rich.markup import escape
 
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.redaction import RedactingFilter
 
-_CONTEXT_FIELDS = ("chat_id", "session_id", "prompt_cycle_id")
+_CONTEXT_FIELDS = ("chat_id", "thread_id", "session_id", "prompt_cycle_id")
 _MISSING = "-"
 LOG_TEXT_PREVIEW_MAX_CHARS = 160
 _log_context: ContextVar[dict[str, str] | None] = ContextVar("telegram_acp_log_context", default=None)
@@ -63,15 +64,20 @@ def configure_logging(
 
 
 @contextmanager
-def bind_log_context(**fields: object) -> Iterator[None]:
-    """Temporarily bind contextual fields to log records in the current task."""
+def bind_log_context(*, key: ConversationKey | None = None, **fields: object) -> Iterator[None]:
+    """Temporarily bind contextual fields to log records in the current task.
 
+    `key` is shorthand for the `chat_id` and `thread_id` fields of a conversation.
+    """
+
+    if key is not None:
+        fields = {"chat_id": key.chat_id, "thread_id": key.thread_id, **fields}
     current = _log_context.get() or {}
     merged = dict(current)
-    for key, raw_value in fields.items():
-        if key not in _CONTEXT_FIELDS or raw_value is None:
+    for name, raw_value in fields.items():
+        if name not in _CONTEXT_FIELDS or raw_value is None:
             continue
-        merged[key] = str(raw_value)
+        merged[name] = str(raw_value)
     token: Token[dict[str, str] | None] = _log_context.set(merged)
     try:
         yield
@@ -141,6 +147,10 @@ class _RichTextFormatter(logging.Formatter):
         if chat_id != _MISSING:
             parts.append(f"[cyan]chat[/]=[white]{escape(str(chat_id))}[/]")
 
+        thread_id = getattr(record, "thread_id", _MISSING)
+        if thread_id != _MISSING:
+            parts.append(f"[cyan]topic[/]=[white]{escape(str(thread_id))}[/]")
+
         session_id = getattr(record, "session_id", _MISSING)
         if session_id != _MISSING:
             parts.append(f"[magenta]session[/]=[white]{escape(str(session_id))}[/]")
@@ -162,6 +172,7 @@ class _JsonLogFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
             "chat_id": getattr(record, "chat_id", _MISSING),
+            "thread_id": getattr(record, "thread_id", _MISSING),
             "session_id": getattr(record, "session_id", _MISSING),
             "prompt_cycle_id": getattr(record, "prompt_cycle_id", _MISSING),
         }

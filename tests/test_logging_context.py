@@ -6,11 +6,19 @@ from typing import Any, cast
 
 import pytest
 
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.logging_context import bind_log_context, configure_logging, get_log_context
 
 
 def _raise_runtime_error() -> None:
     raise RuntimeError("boom")
+
+
+def test_bind_log_context_accepts_a_conversation_key():
+    with bind_log_context(key=ConversationKey(5)):
+        assert get_log_context() == {"chat_id": "5"}
+    with bind_log_context(key=ConversationKey(5, 2), session_id="s"):
+        assert get_log_context() == {"chat_id": "5", "thread_id": "2", "session_id": "s"}
 
 
 def test_bind_log_context_is_scoped():
@@ -35,7 +43,7 @@ def test_configure_logging_text_includes_context_fields(caplog: pytest.LogCaptur
         root.addHandler(caplog.handler)
         root.setLevel(logging.INFO)
         logger = logging.getLogger("telegram_acp_bot.test")
-        with bind_log_context(chat_id=42, session_id="s-1", prompt_cycle_id="c-1"):
+        with bind_log_context(key=ConversationKey(42, 9), session_id="s-1", prompt_cycle_id="c-1"):
             logger.info("hello")
     finally:
         if added_handler is not None:
@@ -52,6 +60,7 @@ def test_configure_logging_text_includes_context_fields(caplog: pytest.LogCaptur
     record = cast(Any, caplog.records[0])
     assert record.message == "hello"
     assert record.chat_id == "42"
+    assert record.thread_id == "9"
     assert record.session_id == "s-1"
     assert record.prompt_cycle_id == "c-1"
 
@@ -70,7 +79,7 @@ def test_configure_logging_json_includes_context_fields(caplog: pytest.LogCaptur
         root.addHandler(caplog.handler)
         root.setLevel(logging.INFO)
         logger = logging.getLogger("telegram_acp_bot.test")
-        with bind_log_context(chat_id=7, session_id="session-7", prompt_cycle_id="cycle-7"):
+        with bind_log_context(key=ConversationKey(7, 3), session_id="session-7", prompt_cycle_id="cycle-7"):
             logger.info("json hello")
     finally:
         if added_handler is not None:
@@ -88,6 +97,7 @@ def test_configure_logging_json_includes_context_fields(caplog: pytest.LogCaptur
     payload = json.loads(formatter.format(caplog.records[0]))
     assert payload["message"] == "json hello"
     assert payload["chat_id"] == "7"
+    assert payload["thread_id"] == "3"
     assert payload["session_id"] == "session-7"
     assert payload["prompt_cycle_id"] == "cycle-7"
 

@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from telegram_acp_bot.core.conversation import ConversationKey
+
 ActivityMode = Literal["compact", "normal", "verbose"]
 PermissionMode = Literal["deny", "approve", "ask"]
 PermissionDecisionAction = Literal["once", "always", "deny"]
@@ -70,7 +72,7 @@ class PromptFile:
 
 @dataclass(slots=True, frozen=True)
 class PermissionPolicy:
-    """Permission policy state for one chat session."""
+    """Permission policy state for one conversation session."""
 
     session_mode: PermissionMode
     next_prompt_auto_approve: bool
@@ -80,7 +82,7 @@ class PermissionPolicy:
 class PermissionRequest:
     """A runtime permission request awaiting user confirmation."""
 
-    chat_id: int
+    key: ConversationKey
     request_id: str
     tool_title: str
     tool_call_id: str

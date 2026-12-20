@@ -23,6 +23,7 @@ from telegram_acp_bot.acp.models import (
     PermissionRequest,
     ResumableSession,
 )
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.core.session_registry import SessionRegistry
 from telegram_acp_bot.logging_context import LOG_TEXT_PREVIEW_MAX_CHARS, log_text_preview
 from telegram_acp_bot.telegram import activity as activity_module
@@ -55,6 +56,7 @@ pytestmark = pytest.mark.asyncio
 
 EXPECTED_OUTBOUND_DOCUMENTS = 2
 TEST_CHAT_ID = 100
+TEST_KEY = ConversationKey(TEST_CHAT_ID)
 EXPECTED_ACTIVITY_MESSAGES = 3
 ACP_STDIO_LIMIT_ERROR = "Separator is found, but chunk is longer than limit"
 EXPECTED_TEXT_REPLIES_WITH_IMPLICIT_AND_EXPLICIT_SESSION = 3
@@ -87,7 +89,7 @@ class DummyCancelBoomError(RuntimeError):
 
 
 class DummyMessage:
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         text: str | None = None,
         *,
@@ -95,8 +97,11 @@ class DummyMessage:
         caption: str | None = None,
         photo: Sequence[object] | None = None,
         document: object | None = None,
+        thread_id: int | None = None,
     ) -> None:
         self.message_id = message_id
+        self.message_thread_id = thread_id
+        self.is_topic_message = thread_id is not None
         self.text = text
         self.caption = caption
         self.photo = list(photo) if photo is not None else []
@@ -146,6 +151,7 @@ class DummyDownloadedFile:
 class DummyBot:
     def __init__(self) -> None:
         self.actions: list[tuple[int, str]] = []
+        self.action_kwargs: list[dict[str, object]] = []
         self.files: dict[str, bytes] = {}
         self.sent_messages: list[dict[str, object]] = []
         self.sent_photos: list[dict[str, object]] = []
@@ -158,8 +164,9 @@ class DummyBot:
         self.photo_error: Exception | None = None
         self.document_error: Exception | None = None
 
-    async def send_chat_action(self, chat_id: int, action: str) -> None:
+    async def send_chat_action(self, chat_id: int, action: str, **kwargs: object) -> None:
         self.actions.append((chat_id, action))
+        self.action_kwargs.append(kwargs)
 
     async def get_file(self, file_id: str) -> DummyDownloadedFile:
         return DummyDownloadedFile(self.files[file_id])
@@ -282,17 +289,17 @@ class DummyCallbackQuery:
 
 class LiveActivityService:
     def __init__(self) -> None:
-        self._activity_handler: Callable[[int, AgentActivityBlock], Awaitable[None]] | None = None
+        self._activity_handler: Callable[[ConversationKey, AgentActivityBlock], Awaitable[None]] | None = None
 
-    async def new_session(self, *, chat_id: int, workspace):
+    async def new_session(self, *, key: ConversationKey, workspace):
         del workspace
-        return f"s-{chat_id}"
+        return f"s-{key}"
 
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
         del text, images, files
         if self._activity_handler is not None:
             await self._activity_handler(
-                chat_id,
+                key,
                 AgentActivityBlock(
                     kind="think",
                     title="Inspecting history",
@@ -302,30 +309,30 @@ class LiveActivityService:
             )
         return AgentReply(text="Final response.")
 
-    def get_workspace(self, *, chat_id: int):
-        del chat_id
+    def get_workspace(self, *, key: ConversationKey):
+        del key
 
-    async def cancel(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def cancel(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    async def stop(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def stop(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    async def clear(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def clear(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    def get_permission_policy(self, *, chat_id: int):
-        del chat_id
+    def get_permission_policy(self, *, key: ConversationKey):
+        del key
 
-    async def set_session_permission_mode(self, *, chat_id: int, mode):
-        del chat_id, mode
+    async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+        del key, mode
         return False
 
-    async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-        del chat_id, enabled
+    async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+        del key, enabled
         return False
 
     def set_activity_event_handler(self, handler):
@@ -337,55 +344,55 @@ class PromptContextService:
         self._workspace: Path | None = None
         self.prompt_message_context: list[tuple[str, int | None]] = []
 
-    async def new_session(self, *, chat_id: int, workspace: Path) -> str:
-        del chat_id
+    async def new_session(self, *, key: ConversationKey, workspace: Path) -> str:
+        del key
         self._workspace = workspace
         return "s-context"
 
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-        del chat_id, text, images, files
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+        del key, text, images, files
         return AgentReply(text="ok")
 
     async def set_prompt_message_context(self, *, session_id: str, message_id: int | None) -> None:
         self.prompt_message_context.append((session_id, message_id))
 
-    def get_workspace(self, *, chat_id: int) -> Path | None:
-        del chat_id
+    def get_workspace(self, *, key: ConversationKey) -> Path | None:
+        del key
         return self._workspace
 
-    def get_active_session_context(self, *, chat_id: int):
-        del chat_id
+    def get_active_session_context(self, *, key: ConversationKey):
+        del key
         if self._workspace is None:
             return None
         return "s-context", self._workspace
 
-    async def cancel(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def cancel(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    async def stop(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def stop(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    async def clear(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def clear(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    def get_permission_policy(self, *, chat_id: int):
-        del chat_id
+    def get_permission_policy(self, *, key: ConversationKey):
+        del key
 
-    async def set_session_permission_mode(self, *, chat_id: int, mode):
-        del chat_id, mode
+    async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+        del key, mode
         return False
 
-    async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-        del chat_id, enabled
+    async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+        del key, enabled
         return False
 
 
 class ResumeService:
     def __init__(self) -> None:
-        self.loaded: tuple[int, str, Path] | None = None
+        self.loaded: tuple[ConversationKey, str, Path] | None = None
         self.fail_load = False
         self.list_supported = True
         self.items: tuple[ResumableSession, ...] = (
@@ -403,102 +410,102 @@ class ResumeService:
             ),
         )
 
-    async def new_session(self, *, chat_id: int, workspace):
+    async def new_session(self, *, key: ConversationKey, workspace):
         del workspace
-        return f"s-{chat_id}"
+        return f"s-{key}"
 
-    async def load_session(self, *, chat_id: int, session_id: str, workspace: Path) -> str:
+    async def load_session(self, *, key: ConversationKey, session_id: str, workspace: Path) -> str:
         if self.fail_load:
             raise DummyLoadFailedError()
-        self.loaded = (chat_id, session_id, workspace)
+        self.loaded = (key, session_id, workspace)
         return session_id
 
-    async def list_resumable_sessions(self, *, chat_id: int, workspace: Path | None = None):
-        del chat_id
+    async def list_resumable_sessions(self, *, key: ConversationKey, workspace: Path | None = None):
+        del key
         if not self.list_supported:
             return None
         if workspace is None:
             return self.items
         return tuple(item for item in self.items if item.workspace == workspace)
 
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-        del chat_id, text, images, files
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+        del key, text, images, files
         return AgentReply(text="ok")
 
-    def get_workspace(self, *, chat_id: int):
-        del chat_id
+    def get_workspace(self, *, key: ConversationKey):
+        del key
 
-    def supports_session_loading(self, *, chat_id: int):
-        del chat_id
+    def supports_session_loading(self, *, key: ConversationKey):
+        del key
         return True
 
-    async def cancel(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def cancel(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    async def stop(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def stop(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    async def clear(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def clear(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    def get_permission_policy(self, *, chat_id: int):
-        del chat_id
+    def get_permission_policy(self, *, key: ConversationKey):
+        del key
 
-    async def set_session_permission_mode(self, *, chat_id: int, mode):
-        del chat_id, mode
+    async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+        del key, mode
         return False
 
-    async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-        del chat_id, enabled
+    async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+        del key, enabled
         return False
 
 
 class ImplicitSessionServiceBase:
     def __init__(self) -> None:
-        self._workspace_by_chat: dict[int, Path] = {}
+        self._workspace_by_chat: dict[ConversationKey, Path] = {}
 
-    def get_workspace(self, *, chat_id: int):
-        return self._workspace_by_chat.get(chat_id)
+    def get_workspace(self, *, key: ConversationKey):
+        return self._workspace_by_chat.get(key)
 
-    async def cancel(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def cancel(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    async def stop(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def stop(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    async def clear(self, *, chat_id: int) -> bool:
-        del chat_id
+    async def clear(self, *, key: ConversationKey) -> bool:
+        del key
         return False
 
-    def get_permission_policy(self, *, chat_id: int):
-        del chat_id
+    def get_permission_policy(self, *, key: ConversationKey):
+        del key
 
-    async def set_session_permission_mode(self, *, chat_id: int, mode):
-        del chat_id, mode
+    async def set_session_permission_mode(self, *, key: ConversationKey, mode):
+        del key, mode
         return False
 
-    async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool):
-        del chat_id, enabled
+    async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool):
+        del key, enabled
         return False
 
 
 class RecordingImplicitService(ImplicitSessionServiceBase):
     def __init__(self) -> None:
         super().__init__()
-        self.new_session_calls: list[tuple[int, Path]] = []
+        self.new_session_calls: list[tuple[ConversationKey, Path]] = []
 
-    async def new_session(self, *, chat_id: int, workspace: Path):
-        self.new_session_calls.append((chat_id, workspace))
-        self._workspace_by_chat[chat_id] = workspace
+    async def new_session(self, *, key: ConversationKey, workspace: Path):
+        self.new_session_calls.append((key, workspace))
+        self._workspace_by_chat[key] = workspace
         return "s-1"
 
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-        del chat_id, text, images, files
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+        del key, text, images, files
         return AgentReply(text="ok")
 
 
@@ -507,22 +514,22 @@ class FailingImplicitService(ImplicitSessionServiceBase):
         super().__init__()
         self._error = error
 
-    async def new_session(self, *, chat_id: int, workspace: Path):
-        del chat_id, workspace
+    async def new_session(self, *, key: ConversationKey, workspace: Path):
+        del key, workspace
         raise self._error
 
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-        del chat_id, text, images, files
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+        del key, text, images, files
         return AgentReply(text="ok")
 
 
 class PromptWithoutSessionImplicitService(ImplicitSessionServiceBase):
-    async def new_session(self, *, chat_id: int, workspace: Path):
-        self._workspace_by_chat[chat_id] = workspace
+    async def new_session(self, *, key: ConversationKey, workspace: Path):
+        self._workspace_by_chat[key] = workspace
         return "s-1"
 
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-        del chat_id, text, images, files
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+        del key, text, images, files
 
 
 class ConcurrentImplicitSessionService(ImplicitSessionServiceBase):
@@ -530,14 +537,14 @@ class ConcurrentImplicitSessionService(ImplicitSessionServiceBase):
         super().__init__()
         self.new_session_calls = 0
 
-    async def new_session(self, *, chat_id: int, workspace: Path):
+    async def new_session(self, *, key: ConversationKey, workspace: Path):
         self.new_session_calls += 1
         await asyncio.sleep(0.01)
-        self._workspace_by_chat[chat_id] = workspace
+        self._workspace_by_chat[key] = workspace
         return "s-1"
 
-    async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
-        del chat_id, text, images, files
+    async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
+        del key, text, images, files
         return AgentReply(text="ok")
 
 
@@ -552,15 +559,17 @@ def make_update(  # noqa: PLR0913
     document: object | None = None,
     message_id: int = 1,
     with_message: bool = True,
+    thread_id: int | None = None,
+    chat_type: str = "private",
 ):
     message = (
-        DummyMessage(text, message_id=message_id, caption=caption, photo=photo, document=document)
+        DummyMessage(text, message_id=message_id, caption=caption, photo=photo, document=document, thread_id=thread_id)
         if with_message
         else None
     )
     return SimpleNamespace(
         effective_user=SimpleNamespace(id=user_id, username=username),
-        effective_chat=SimpleNamespace(id=chat_id),
+        effective_chat=SimpleNamespace(id=chat_id, type=chat_type),
         message=message,
     )
 
@@ -606,6 +615,7 @@ __all__ = [
     "RESTART_EXIT_CODE",
     "RESUME_KEYBOARD_MAX_ROWS",
     "TEST_CHAT_ID",
+    "TEST_KEY",
     "AIORateLimiter",
     "ActivityMode",
     "AgentActivityBlock",
@@ -619,6 +629,7 @@ __all__ = [
     "CallbackQuery",
     "ChatRequiredError",
     "ConcurrentImplicitSessionService",
+    "ConversationKey",
     "DummyBot",
     "DummyCallbackQuery",
     "DummyCancelBoomError",

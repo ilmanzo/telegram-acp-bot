@@ -14,7 +14,7 @@ from telegram_acp_bot.acp.models import AgentReply, FilePayload, ImagePayload
 from telegram_acp_bot.telegram import sender as sender_module
 from telegram_acp_bot.telegram.constants import TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
 from telegram_acp_bot.telegram.sender import Sender
-from tests.telegram.support import TEST_CHAT_ID, DummyBot, make_bridge, make_update
+from tests.telegram.support import TEST_KEY, DummyBot, make_bridge, make_update
 
 pytestmark = pytest.mark.asyncio
 
@@ -54,7 +54,7 @@ async def test_send_image_filename_extension_from_mime_type(mime_type, filename)
 async def test_send_image_to_chat_filename_extension_from_mime_type():
     bot = DummyBot()
 
-    await Sender.send_image(Sender.chat(cast(Bot, bot), TEST_CHAT_ID, reply_to_message_id=None), _image("image/png"))
+    await Sender.send_image(Sender.chat(cast(Bot, bot), TEST_KEY, reply_to_message_id=None), _image("image/png"))
 
     assert cast(InputFile, bot.sent_photos[0]["photo"]).filename == "agent-image.png"
 
@@ -66,7 +66,7 @@ async def test_failed_photo_falls_back_to_document_and_text_is_delivered():
     update.message.photo_error = BadRequest("Photo_invalid_dimensions")
     reply = AgentReply(text="the text", images=(_image(),))
 
-    await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+    await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert update.message.photos == []
     assert [cast(InputFile, doc).filename for doc in update.message.documents] == ["agent-image.jpg"]
@@ -82,7 +82,7 @@ async def test_failed_photo_and_failed_document_fallback_still_deliver_text(capl
     reply = AgentReply(text="the text", images=(_image(),))
 
     with caplog.at_level(logging.WARNING, logger=sender_module.logger.name):
-        await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+        await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert update.message.replies == ["the text"]
     assert "Failed to send image" in caplog.text
@@ -96,7 +96,7 @@ async def test_non_badrequest_photo_error_is_logged_without_document_fallback(er
     update.message.photo_error = error
     reply = AgentReply(text="the text", images=(_image(),))
 
-    await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+    await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert update.message.documents == []
     assert update.message.replies == ["the text"]
@@ -114,7 +114,7 @@ async def test_failed_file_does_not_block_other_attachments_or_text(caplog):
     )
 
     with caplog.at_level(logging.WARNING, logger=sender_module.logger.name):
-        await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+        await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert len(update.message.photos) == TWO_ATTACHMENTS
     assert update.message.replies == ["the text"]
@@ -127,7 +127,7 @@ async def test_invalid_base64_image_is_skipped_and_text_is_delivered():
     assert update.message is not None
     reply = AgentReply(text="the text", images=(ImagePayload(data_base64="!!not base64!!", mime_type="image/png"),))
 
-    await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+    await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert update.message.photos == []
     assert update.message.replies == ["the text"]
@@ -146,7 +146,7 @@ async def test_invalid_base64_file_to_chat_is_skipped():
     bot = DummyBot()
 
     await Sender.send_file(
-        Sender.chat(cast(Bot, bot), TEST_CHAT_ID, reply_to_message_id=None),
+        Sender.chat(cast(Bot, bot), TEST_KEY, reply_to_message_id=None),
         FilePayload(name="x.bin", data_base64="!!not base64!!"),
     )
 
@@ -157,7 +157,7 @@ async def test_send_image_to_chat_falls_back_to_document_on_bad_request():
     bot = DummyBot()
     bot.photo_error = BadRequest("Photo_invalid_dimensions")
 
-    await Sender.send_image(Sender.chat(cast(Bot, bot), TEST_CHAT_ID, reply_to_message_id=ANCHOR_MESSAGE_ID), _image())
+    await Sender.send_image(Sender.chat(cast(Bot, bot), TEST_KEY, reply_to_message_id=ANCHOR_MESSAGE_ID), _image())
 
     assert len(bot.sent_documents) == 1
     assert bot.sent_documents[0]["reply_to_message_id"] == ANCHOR_MESSAGE_ID
@@ -168,7 +168,7 @@ async def test_send_image_to_chat_without_reply_target_falls_back_to_document():
     bot = DummyBot()
     bot.photo_error = BadRequest("Photo_invalid_dimensions")
 
-    await Sender.send_image(Sender.chat(cast(Bot, bot), TEST_CHAT_ID, reply_to_message_id=None), _image())
+    await Sender.send_image(Sender.chat(cast(Bot, bot), TEST_KEY, reply_to_message_id=None), _image())
 
     assert len(bot.sent_documents) == 1
     assert "reply_to_message_id" not in bot.sent_documents[0]
@@ -182,7 +182,7 @@ async def test_send_agent_reply_to_chat_delivers_text_when_attachments_fail():
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
     reply = AgentReply(text="the text", images=(_image(),), files=(FilePayload(name="a.txt", text_content="a"),))
 
-    await bridge._send_agent_reply_to_chat(chat_id=TEST_CHAT_ID, reply_to_message_id=ANCHOR_MESSAGE_ID, reply=reply)
+    await bridge._send_agent_reply_to_chat(key=TEST_KEY, reply_to_message_id=ANCHOR_MESSAGE_ID, reply=reply)
 
     assert [message["text"] for message in bot.sent_messages] == ["the text"]
 
@@ -192,7 +192,7 @@ async def test_send_file_to_chat_failure_is_logged_not_raised():
     bot.document_error = BadRequest("File too big")
 
     await Sender.send_file(
-        Sender.chat(cast(Bot, bot), TEST_CHAT_ID, reply_to_message_id=None), FilePayload(name="a.txt", text_content="a")
+        Sender.chat(cast(Bot, bot), TEST_KEY, reply_to_message_id=None), FilePayload(name="a.txt", text_content="a")
     )
 
     assert bot.sent_documents == []
@@ -236,7 +236,7 @@ async def test_send_markdown_to_chat_fallback_splits_long_plain_text(mocker):
     text = _long_text()
 
     first = await Sender.send_markdown_to_chat(
-        bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, text=text, reply_to_message_id=ANCHOR_MESSAGE_ID
+        bot=cast(Bot, bot), key=TEST_KEY, text=text, reply_to_message_id=ANCHOR_MESSAGE_ID
     )
 
     sent = [cast(str, message["text"]) for message in bot.sent_messages]
@@ -252,7 +252,7 @@ async def test_send_markdown_to_chat_fallback_keeps_reply_markup_on_first_chunk_
     bot = DummyBot()
     markup = cast(InlineKeyboardMarkup, object())
 
-    await Sender.send_markdown_to_chat(bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, text=_long_text(), reply_markup=markup)
+    await Sender.send_markdown_to_chat(bot=cast(Bot, bot), key=TEST_KEY, text=_long_text(), reply_markup=markup)
 
     assert bot.sent_messages[0]["reply_markup"] is markup
     assert all(message.get("reply_markup") is None for message in bot.sent_messages[1:])

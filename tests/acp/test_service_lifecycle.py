@@ -8,6 +8,7 @@ import signal
 
 from acp.core import ClientSideConnection
 
+from telegram_acp_bot.core.conversation import ConversationKey
 from tests.acp.support import *
 
 
@@ -37,7 +38,7 @@ async def test_new_session_shuts_down_process_when_initialize_fails(tmp_path: Pa
     service = make_service(process, connection)
 
     with pytest.raises(ConnectionError):
-        await service.new_session(chat_id=1, workspace=tmp_path)
+        await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     assert process.terminated
     assert connection.closed
@@ -49,11 +50,11 @@ async def test_new_session_shuts_down_process_when_session_new_fails(tmp_path: P
     service = make_service(process, connection)
 
     with pytest.raises(RequestError):
-        await service.new_session(chat_id=1, workspace=tmp_path)
+        await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     assert process.terminated
     assert connection.closed
-    assert service.supports_session_loading(chat_id=1) is None
+    assert service.supports_session_loading(key=ConversationKey(1)) is None
 
 
 async def test_load_session_shuts_down_process_when_session_load_fails(tmp_path: Path):
@@ -62,7 +63,7 @@ async def test_load_session_shuts_down_process_when_session_load_fails(tmp_path:
     service = make_service(process, connection)
 
     with pytest.raises(RequestError):
-        await service.load_session(chat_id=1, session_id="unknown", workspace=tmp_path)
+        await service.load_session(key=ConversationKey(1), session_id="unknown", workspace=tmp_path)
 
     assert process.terminated
     assert connection.closed
@@ -74,7 +75,7 @@ async def test_load_session_unsupported_shuts_down_process_and_closes_connection
     service = make_service(process, connection)
 
     with pytest.raises(RuntimeError, match="does not support"):
-        await service.load_session(chat_id=1, session_id="x", workspace=tmp_path)
+        await service.load_session(key=ConversationKey(1), session_id="x", workspace=tmp_path)
 
     assert process.terminated
     assert connection.closed
@@ -91,11 +92,11 @@ async def test_new_session_shuts_down_process_when_state_file_cannot_be_written(
 
     service._save_channel_session_mapping = failing_save
     with pytest.raises(OSError, match="disk full"):
-        await service.new_session(chat_id=1, workspace=tmp_path)
+        await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     assert process.terminated
     assert connection.closed
-    assert service.supports_session_loading(chat_id=1) is None
+    assert service.supports_session_loading(key=ConversationKey(1)) is None
 
 
 async def test_new_session_shuts_down_process_when_cancelled_during_handshake(tmp_path: Path):
@@ -103,7 +104,7 @@ async def test_new_session_shuts_down_process_when_cancelled_during_handshake(tm
     connection = HangingInitializeConnection()
     service = make_service(process, connection)
 
-    task = asyncio.create_task(service.new_session(chat_id=1, workspace=tmp_path))
+    task = asyncio.create_task(service.new_session(key=ConversationKey(1), workspace=tmp_path))
     await asyncio.sleep(0.01)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -117,7 +118,7 @@ async def test_missing_pipes_shuts_down_process(tmp_path: Path):
     service = make_service(process, FakeConnection())
 
     with pytest.raises(RuntimeError):
-        await service.new_session(chat_id=1, workspace=tmp_path)
+        await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     assert process.terminated
 
@@ -137,7 +138,7 @@ async def test_connector_failure_shuts_down_process(tmp_path: Path):
         SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=failing_connect
     )
     with pytest.raises(TypeError):
-        await service.new_session(chat_id=1, workspace=tmp_path)
+        await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     assert process.terminated
 
@@ -146,10 +147,10 @@ async def test_stop_closes_connection_before_killing_process(tmp_path: Path):
     process = FakeProcess()
     connection = FakeConnection()
     service = make_service(process, connection)
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
     assert not connection.closed
 
-    assert await service.stop(chat_id=1)
+    assert await service.stop(key=ConversationKey(1))
 
     assert connection.closed
     assert process.terminated
@@ -173,8 +174,8 @@ async def test_replacing_session_closes_previous_connection(tmp_path: Path):
         return connection
 
     service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=fake_connect)
-    await service.new_session(chat_id=1, workspace=tmp_path)
-    await service.new_session(chat_id=1, workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     assert connections[0].closed
     assert processes[0].terminated
@@ -186,7 +187,7 @@ async def test_list_resumable_sessions_closes_temporary_connection(tmp_path: Pat
     connection = FakeConnection(supports_session_list=True)
     service = make_service(process, connection)
 
-    await service.list_resumable_sessions(chat_id=1, workspace=tmp_path)
+    await service.list_resumable_sessions(key=ConversationKey(1), workspace=tmp_path)
 
     assert connection.closed
     assert process.terminated

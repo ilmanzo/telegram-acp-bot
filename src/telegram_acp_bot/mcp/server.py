@@ -13,6 +13,7 @@ from telegram_acp_bot.mcp.state import (
     load_last_session_id,
     load_prompt_message_id,
     load_session_chat_map,
+    load_session_thread_map,
 )
 from telegram_acp_bot.mcp.tools.attachments import (
     ALLOW_PATH_ENV,
@@ -70,6 +71,7 @@ __all__ = [
     "load_prompt_message_id",
     "load_scheduled_task_store",
     "load_session_chat_map",
+    "load_session_thread_map",
     "main",
     "mcp",
     "parse_utc_timestamp",

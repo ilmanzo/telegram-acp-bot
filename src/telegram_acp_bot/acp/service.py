@@ -1,4 +1,4 @@
-"""AcpAgentService: manages one live ACP agent session per Telegram chat."""
+"""AcpAgentService: manages one live ACP agent session per conversation (a Telegram chat or forum topic)."""
 
 from __future__ import annotations
 
@@ -62,12 +62,14 @@ from telegram_acp_bot.acp.protocols import (
     _package_version,
 )
 from telegram_acp_bot.acp.session import _LiveSession, _PendingPermission
+from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.core.session_registry import SessionRegistry
 from telegram_acp_bot.core.workspace_roots import is_within_roots, resolve_roots, resolve_within_roots
 from telegram_acp_bot.logging_context import bind_log_context, log_text_preview
 from telegram_acp_bot.mcp.state import (
     load_last_session_id,
     load_session_chat_map,
+    load_session_thread_map,
     save_last_session_id,
     save_prompt_message_id,
     save_session_chat_map,
@@ -107,10 +109,13 @@ def _kill_process(process: ProcessLike) -> None:
 
 
 class AcpAgentService:
-    """ACP-backed service to manage one running agent session per Telegram chat.
+    """ACP-backed service to manage one running agent session per conversation.
+
+    A conversation is a {py:class}`~telegram_acp_bot.core.conversation.ConversationKey`: a chat, or one forum
+    topic of a chat. Every method that takes a `key` acts on that conversation only.
 
     Concurrency: {py:meth}`new_session`, {py:meth}`load_session` and {py:meth}`stop` (and so
-    {py:meth}`clear`) are serialized per chat by a non-reentrant lock; chats do not block each
+    {py:meth}`clear`) are serialized per conversation by a non-reentrant lock; conversations do not block each
     other. A replacement starts the new agent first and swaps it in only once it is ready, so
     a failed start leaves the previous session untouched. Everything else (`prompt`, `cancel`,
     permission handling, {py:meth}`list_resumable_sessions`) takes no lock and keeps using the
@@ -153,32 +158,30 @@ class AcpAgentService:
         self._connect_timeout = connect_timeout
         self._connector = connector or cast(AcpConnectionFactory, connect_to_agent)
         self._spawner = spawner or cast(AcpSpawnFn, asyncio.create_subprocess_exec)
-        self._live_by_chat: dict[int, _LiveSession] = {}
-        self._chat_by_session: dict[str, int] = {}
+        self._live_by_key: dict[ConversationKey, _LiveSession] = {}
+        self._key_by_session: dict[str, ConversationKey] = {}
         self._pending_permissions: dict[str, _PendingPermission] = {}
         self._permission_prompt_handler: Callable[[PermissionRequest], Awaitable[None]] | None = None
-        self._activity_event_handler: Callable[[int, AgentActivityBlock], Awaitable[None]] | None = None
+        self._activity_event_handler: Callable[[ConversationKey, AgentActivityBlock], Awaitable[None]] | None = None
         self._channel_state_lock = asyncio.Lock()
-        self._chat_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._key_locks: defaultdict[ConversationKey, asyncio.Lock] = defaultdict(asyncio.Lock)
 
-    async def new_session(self, *, chat_id: int, workspace: Path) -> str:
+    async def new_session(self, *, key: ConversationKey, workspace: Path) -> str:
         workspace = self._normalize_workspace(workspace)
-        with bind_log_context(chat_id=chat_id):
-            logger.info("Starting ACP session for chat_id=%s workspace=%s", chat_id, workspace)
+        with bind_log_context(key=key):
+            logger.info("Starting ACP session for key=%s workspace=%s", key, workspace)
         workspace = self._ensure_workspace_dir(workspace)
 
-        async with self._chat_locks[chat_id]:
-            process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
-                chat_id=chat_id
-            )
+        async with self._key_locks[key]:
+            process, connection, client, output_reader, capabilities = await self._start_initialized_connection(key=key)
             async with self._shutdown_on_error(process, connection):
-                logger.debug("Requesting ACP new_session for chat_id=%s", chat_id)
+                logger.debug("Requesting ACP new_session for key=%s", key)
                 session = await asyncio.wait_for(
                     connection.new_session(cwd=str(workspace), mcp_servers=list(self._mcp_servers)),
                     timeout=self._connect_timeout,
                 )
                 previous = await self._install_session(
-                    chat_id=chat_id,
+                    key=key,
                     live=self._build_live_session(
                         session_id=session.session_id,
                         workspace=workspace,
@@ -191,20 +194,18 @@ class AcpAgentService:
                 )
             if previous is not None:
                 await self._retire_session(previous, replaced_by=session.session_id)
-        with bind_log_context(chat_id=chat_id, session_id=session.session_id):
-            logger.info("ACP session started for chat_id=%s session_id=%s", chat_id, session.session_id)
+        with bind_log_context(key=key, session_id=session.session_id):
+            logger.info("ACP session started for key=%s session_id=%s", key, session.session_id)
         return session.session_id
 
-    async def load_session(self, *, chat_id: int, session_id: str, workspace: Path) -> str:
+    async def load_session(self, *, key: ConversationKey, session_id: str, workspace: Path) -> str:
         workspace = self._normalize_workspace(workspace)
-        with bind_log_context(chat_id=chat_id, session_id=session_id):
-            logger.info("Loading ACP session for chat_id=%s session_id=%s workspace=%s", chat_id, session_id, workspace)
+        with bind_log_context(key=key, session_id=session_id):
+            logger.info("Loading ACP session for key=%s session_id=%s workspace=%s", key, session_id, workspace)
         workspace = self._ensure_workspace_dir(workspace)
 
-        async with self._chat_locks[chat_id]:
-            process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
-                chat_id=chat_id
-            )
+        async with self._key_locks[key]:
+            process, connection, client, output_reader, capabilities = await self._start_initialized_connection(key=key)
             async with self._shutdown_on_error(process, connection):
                 if not self._supports_load_session(capabilities):
                     raise SessionLoadNotSupportedError()
@@ -217,7 +218,7 @@ class AcpAgentService:
                     timeout=self._connect_timeout,
                 )
                 previous = await self._install_session(
-                    chat_id=chat_id,
+                    key=key,
                     live=self._build_live_session(
                         session_id=session_id,
                         workspace=workspace,
@@ -230,18 +231,18 @@ class AcpAgentService:
                 )
             if previous is not None:
                 await self._retire_session(previous, replaced_by=session_id)
-        with bind_log_context(chat_id=chat_id, session_id=session_id):
-            logger.info("ACP session loaded for chat_id=%s session_id=%s", chat_id, session_id)
+        with bind_log_context(key=key, session_id=session_id):
+            logger.info("ACP session loaded for key=%s session_id=%s", key, session_id)
         return session_id
 
     async def list_resumable_sessions(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         workspace: Path | None = None,
     ) -> tuple[ResumableSession, ...] | None:
         normalized_workspace = None if workspace is None else self._normalize_workspace(workspace)
-        live = self._live_by_chat.get(chat_id)
+        live = self._live_by_key.get(key)
         if live is not None:
             if not live.supports_session_list:
                 return None
@@ -250,7 +251,7 @@ class AcpAgentService:
                 workspace=normalized_workspace,
             )
 
-        process, connection, _client, _reader, capabilities = await self._start_initialized_connection(chat_id=chat_id)
+        process, connection, _client, _reader, capabilities = await self._start_initialized_connection(key=key)
         try:
             if not self._supports_session_list(capabilities):
                 return None
@@ -261,18 +262,18 @@ class AcpAgentService:
     async def prompt(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         text: str,
         images: tuple[PromptImage, ...] = (),
         files: tuple[PromptFile, ...] = (),
     ) -> AgentReply | None:
-        live = self._live_by_chat.get(chat_id)
+        live = self._live_by_key.get(key)
         if live is None:
-            with bind_log_context(chat_id=chat_id):
-                logger.warning("Prompt ignored because no live session exists for chat_id=%s", chat_id)
+            with bind_log_context(key=key):
+                logger.warning("Prompt ignored because no live session exists for key=%s", key)
             return None
 
-        with bind_log_context(chat_id=chat_id, session_id=live.acp_session_id):
+        with bind_log_context(key=key, session_id=live.acp_session_id):
             logger.info("Prompt to ACP: %s", log_text_preview(text))
             async with live.prompt_lock:
                 if live.next_prompt_auto_approve:
@@ -316,48 +317,48 @@ class AcpAgentService:
                 finally:
                     live.active_prompt_auto_approve = False
 
-    def get_workspace(self, *, chat_id: int) -> Path | None:
-        session = self._registry.get(chat_id)
+    def get_workspace(self, *, key: ConversationKey) -> Path | None:
+        session = self._registry.get(key)
         return None if session is None else session.workspace
 
-    def get_active_session_context(self, *, chat_id: int) -> tuple[str, Path] | None:
-        session = self._registry.get(chat_id)
+    def get_active_session_context(self, *, key: ConversationKey) -> tuple[str, Path] | None:
+        session = self._registry.get(key)
         if session is None:
             return None
         return session.session_id, session.workspace
 
-    def supports_session_loading(self, *, chat_id: int) -> bool | None:
-        live = self._live_by_chat.get(chat_id)
+    def supports_session_loading(self, *, key: ConversationKey) -> bool | None:
+        live = self._live_by_key.get(key)
         if live is None:
             return None
         return live.supports_load_session
 
-    async def cancel(self, *, chat_id: int) -> bool:
-        live = self._live_by_chat.get(chat_id)
+    async def cancel(self, *, key: ConversationKey) -> bool:
+        live = self._live_by_key.get(key)
         if live is None:
             return False
 
         await live.connection.cancel(session_id=live.acp_session_id)
         return True
 
-    async def stop(self, *, chat_id: int) -> bool:
-        async with self._chat_locks[chat_id]:
-            live = self._live_by_chat.pop(chat_id, None)
+    async def stop(self, *, key: ConversationKey) -> bool:
+        async with self._key_locks[key]:
+            live = self._live_by_key.pop(key, None)
             if live is None:
                 return False
 
-            self._cancel_pending_permissions(chat_id)
-            self._registry.clear(chat_id)
-            self._chat_by_session.pop(live.acp_session_id, None)
+            self._cancel_pending_permissions(key)
+            self._registry.clear(key)
+            self._key_by_session.pop(live.acp_session_id, None)
             await self._shutdown(live.process, live.connection)
             await self._drop_channel_session_mapping(session_id=live.acp_session_id)
             return True
 
-    async def clear(self, *, chat_id: int) -> bool:
-        return await self.stop(chat_id=chat_id)
+    async def clear(self, *, key: ConversationKey) -> bool:
+        return await self.stop(key=key)
 
-    def get_permission_policy(self, *, chat_id: int) -> PermissionPolicy | None:
-        live = self._live_by_chat.get(chat_id)
+    def get_permission_policy(self, *, key: ConversationKey) -> PermissionPolicy | None:
+        live = self._live_by_key.get(key)
         if live is None:
             return None
         return PermissionPolicy(
@@ -365,15 +366,15 @@ class AcpAgentService:
             next_prompt_auto_approve=live.next_prompt_auto_approve,
         )
 
-    async def set_session_permission_mode(self, *, chat_id: int, mode: PermissionMode) -> bool:
-        live = self._live_by_chat.get(chat_id)
+    async def set_session_permission_mode(self, *, key: ConversationKey, mode: PermissionMode) -> bool:
+        live = self._live_by_key.get(key)
         if live is None:
             return False
         live.permission_mode = mode
         return True
 
-    async def set_next_prompt_auto_approve(self, *, chat_id: int, enabled: bool) -> bool:
-        live = self._live_by_chat.get(chat_id)
+    async def set_next_prompt_auto_approve(self, *, key: ConversationKey, enabled: bool) -> bool:
+        live = self._live_by_key.get(key)
         if live is None:
             return False
         live.next_prompt_auto_approve = enabled
@@ -387,37 +388,37 @@ class AcpAgentService:
 
     def set_activity_event_handler(
         self,
-        handler: Callable[[int, AgentActivityBlock], Awaitable[None]] | None,
+        handler: Callable[[ConversationKey, AgentActivityBlock], Awaitable[None]] | None,
     ) -> None:
         self._activity_event_handler = handler
 
     async def respond_permission_request(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
         request_id: str,
         action: PermissionDecisionAction,
     ) -> bool:
         pending = self._pending_permissions.get(request_id)
-        if pending is None or pending.chat_id != chat_id or pending.future.done():
-            with bind_log_context(chat_id=chat_id):
+        if pending is None or pending.key != key or pending.future.done():
+            with bind_log_context(key=key):
                 logger.warning(
-                    "Permission response ignored: request_id=%s chat_id=%s pending=%s",
+                    "Permission response ignored: request_id=%s key=%s pending=%s",
                     request_id,
-                    chat_id,
+                    key,
                     pending is not None,
                 )
             return False
 
-        with bind_log_context(chat_id=chat_id, session_id=pending.acp_session_id):
+        with bind_log_context(key=key, session_id=pending.acp_session_id):
             logger.info("Permission response received: request_id=%s action=%s", request_id, action)
         available_actions = self._available_actions(pending.options)
         if action not in available_actions:
-            with bind_log_context(chat_id=chat_id, session_id=pending.acp_session_id):
+            with bind_log_context(key=key, session_id=pending.acp_session_id):
                 logger.warning(
-                    "Permission response rejected: unavailable action request_id=%s chat_id=%s action=%s available=%s",
+                    "Permission response rejected: unavailable action request_id=%s key=%s action=%s available=%s",
                     request_id,
-                    chat_id,
+                    key,
                     action,
                     ",".join(available_actions),
                 )
@@ -428,11 +429,11 @@ class AcpAgentService:
             action=action,
         )
         if action == "always":
-            live = self._live_by_chat.get(chat_id)
+            live = self._live_by_key.get(key)
             if live is not None:
                 live.permission_mode = "approve"
-        with bind_log_context(chat_id=chat_id, session_id=pending.acp_session_id):
-            logger.info("Permission response accepted: request_id=%s chat_id=%s action=%s", request_id, chat_id, action)
+        with bind_log_context(key=key, session_id=pending.acp_session_id):
+            logger.info("Permission response accepted: request_id=%s key=%s action=%s", request_id, key, action)
         pending.future.set_result(response)
         return True
 
@@ -459,7 +460,7 @@ class AcpAgentService:
             permission_mode=self._default_permission_mode,
         )
 
-    async def _install_session(self, *, chat_id: int, live: _LiveSession) -> _LiveSession | None:
+    async def _install_session(self, *, key: ConversationKey, live: _LiveSession) -> _LiveSession | None:
         """Make `live` the chat's session and return the session it replaced, if any.
 
         The state file is written first, because that can fail. Everything after it is
@@ -469,14 +470,14 @@ class AcpAgentService:
         returned session down with {py:meth}`_retire_session`, outside of any error handling
         for the new agent.
         """
-        await self._save_channel_session_mapping(chat_id=chat_id, session_id=live.acp_session_id)
-        previous = self._live_by_chat.get(chat_id)
-        self._registry.create_or_replace(chat_id=chat_id, workspace=live.workspace, session_id=live.acp_session_id)
-        self._live_by_chat[chat_id] = live
+        await self._save_channel_session_mapping(key=key, session_id=live.acp_session_id)
+        previous = self._live_by_key.get(key)
+        self._registry.create_or_replace(key=key, workspace=live.workspace, session_id=live.acp_session_id)
+        self._live_by_key[key] = live
         if previous is not None:
-            self._chat_by_session.pop(previous.acp_session_id, None)
-        self._chat_by_session[live.acp_session_id] = chat_id
-        self._cancel_pending_permissions(chat_id)
+            self._key_by_session.pop(previous.acp_session_id, None)
+        self._key_by_session[live.acp_session_id] = key
+        self._cancel_pending_permissions(key)
         return previous
 
     async def _retire_session(self, previous: _LiveSession, *, replaced_by: str) -> None:
@@ -497,9 +498,9 @@ class AcpAgentService:
         except Exception:
             logger.exception("Failed to drop state of replaced ACP session %s", previous.acp_session_id)
 
-    def _cancel_pending_permissions(self, chat_id: int) -> None:
+    def _cancel_pending_permissions(self, key: ConversationKey) -> None:
         """Resolve every pending permission prompt of the chat as cancelled and forget it."""
-        stale = [request_id for request_id, pending in self._pending_permissions.items() if pending.chat_id == chat_id]
+        stale = [request_id for request_id, pending in self._pending_permissions.items() if pending.key == key]
         for request_id in stale:
             pending = self._pending_permissions.pop(request_id)
             if not pending.future.done():
@@ -593,7 +594,7 @@ class AcpAgentService:
     async def _start_initialized_connection(
         self,
         *,
-        chat_id: int,
+        key: ConversationKey,
     ) -> tuple[ProcessLike, ClientSideConnection, _AcpClient, BoundedLineReader, AgentCapabilities]:
         process = await self._spawner(
             self._program,
@@ -603,8 +604,8 @@ class AcpAgentService:
             limit=self._stdio_limit,
             start_new_session=True,
         )
-        with bind_log_context(chat_id=chat_id):
-            logger.debug("Spawned ACP process for chat_id=%s pid=%s", chat_id, getattr(process, "pid", "unknown"))
+        with bind_log_context(key=key):
+            logger.debug("Spawned ACP process for key=%s pid=%s", key, getattr(process, "pid", "unknown"))
         async with self._shutdown_on_error(process):
             if process.stdin is None or process.stdout is None:
                 raise RuntimeError
@@ -616,8 +617,8 @@ class AcpAgentService:
             output_reader = BoundedLineReader(process.stdout, self._stdio_limit)
             connection = self._connector(client, process.stdin, output_reader)
         async with self._shutdown_on_error(process, connection):
-            with bind_log_context(chat_id=chat_id):
-                logger.debug("Initializing ACP connection for chat_id=%s", chat_id)
+            with bind_log_context(key=key):
+                logger.debug("Initializing ACP connection for key=%s", key)
             initialized = await asyncio.wait_for(
                 connection.initialize(
                     protocol_version=PROTOCOL_VERSION,
@@ -726,7 +727,7 @@ class AcpAgentService:
         if not options:
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
 
-        for chat_id, live in self._live_by_chat.items():
+        for key, live in self._live_by_key.items():
             if live.acp_session_id != session_id:
                 continue
             if live.permission_mode == "approve" or live.active_prompt_auto_approve:
@@ -739,7 +740,7 @@ class AcpAgentService:
             future: asyncio.Future[RequestPermissionResponse] = asyncio.get_running_loop().create_future()
             pending = _PendingPermission(
                 request_id=request_id,
-                chat_id=chat_id,
+                key=key,
                 acp_session_id=session_id,
                 tool_title=tool_call.title,
                 tool_call_id=tool_call.tool_call_id,
@@ -751,7 +752,7 @@ class AcpAgentService:
                 self._pending_permissions.pop(request_id, None)
                 return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
             request = PermissionRequest(
-                chat_id=pending.chat_id,
+                key=pending.key,
                 request_id=request_id,
                 tool_title=pending.tool_title,
                 tool_call_id=pending.tool_call_id,
@@ -807,21 +808,24 @@ class AcpAgentService:
     def _report_permission_event(self, session_id: str, event: str) -> None:
         if self._permission_event_output != "stdout":
             return
-        chat_id = self._chat_id_by_session(session_id)
-        with bind_log_context(chat_id=chat_id, session_id=session_id):
+        key = self._key_for_session(session_id)
+        with bind_log_context(
+            key=key,
+            session_id=session_id,
+        ):
             logger.info("ACP permission event: %s", event)
 
     async def _forward_activity_event(self, session_id: str, block: AgentActivityBlock) -> None:
         handler = self._activity_event_handler
         if handler is None:
             return
-        chat_id = self._chat_id_by_session(session_id)
-        if chat_id is None:
+        key = self._key_for_session(session_id)
+        if key is None:
             return
-        await handler(chat_id, block)
+        await handler(key, block)
 
-    def _chat_id_by_session(self, session_id: str) -> int | None:
-        return self._chat_by_session.get(session_id)
+    def _key_for_session(self, session_id: str) -> ConversationKey | None:
+        return self._key_by_session.get(session_id)
 
     def _resolve_file_uri_resources(self, *, response: AgentReply, workspace: Path) -> AgentReply:
         """Resolve `file://` resources from ACP into binary payloads for Telegram delivery."""
@@ -875,11 +879,11 @@ class AcpAgentService:
             files=tuple(files),
         )
 
-    async def _save_channel_session_mapping(self, *, chat_id: int, session_id: str) -> None:
+    async def _save_channel_session_mapping(self, *, key: ConversationKey, session_id: str) -> None:
         if self._channel_state_file is None:
             return
         async with self._channel_state_lock:
-            await asyncio.to_thread(self._write_channel_session_mapping, chat_id=chat_id, session_id=session_id)
+            await asyncio.to_thread(self._write_channel_session_mapping, key=key, session_id=session_id)
 
     async def _drop_channel_session_mapping(self, *, session_id: str) -> None:
         if self._channel_state_file is None:
@@ -901,11 +905,16 @@ class AcpAgentService:
         async with self._channel_state_lock:
             await asyncio.to_thread(save_prompt_message_id, self._channel_state_file, session_id, message_id)
 
-    def _write_channel_session_mapping(self, *, chat_id: int, session_id: str) -> None:
+    def _write_channel_session_mapping(self, *, key: ConversationKey, session_id: str) -> None:
         assert self._channel_state_file is not None
         mapping = load_session_chat_map(self._channel_state_file)
-        mapping[session_id] = chat_id
-        save_session_chat_map(self._channel_state_file, mapping)
+        threads = load_session_thread_map(self._channel_state_file)
+        mapping[session_id] = key.chat_id
+        if key.thread_id is None:
+            threads.pop(session_id, None)
+        else:
+            threads[session_id] = key.thread_id
+        save_session_chat_map(self._channel_state_file, mapping, threads)
         save_last_session_id(self._channel_state_file, session_id)
 
     def _remove_channel_session_mapping(self, *, session_id: str) -> None:

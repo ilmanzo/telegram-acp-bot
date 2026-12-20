@@ -44,7 +44,7 @@ async def test_mode_command_sets_verbose_activity_mode():
 
     assert update.message is not None
     assert update.message.replies == ["Activity mode set to verbose."]
-    assert bridge._activity_mode(chat_id=TEST_CHAT_ID) == "verbose"
+    assert bridge._activity_mode(key=TEST_KEY) == "verbose"
 
 
 async def test_mode_command_reports_current_mode_without_args():
@@ -95,7 +95,7 @@ async def test_activity_mode_base_handler_defaults():
 
     await handler.on_permission_request(
         request=PermissionRequest(
-            chat_id=TEST_CHAT_ID,
+            key=TEST_KEY,
             request_id="req",
             tool_title="Run pwd",
             tool_call_id="call-base",
@@ -104,13 +104,13 @@ async def test_activity_mode_base_handler_defaults():
         message="Permission request",
         keyboard=InlineKeyboardMarkup([]),
     )
-    assert await handler.finalize_reply(chat_id=TEST_CHAT_ID, update=cast(Update, make_update()), text="hello") is None
-    await handler.handle_empty_reply(chat_id=TEST_CHAT_ID)
-    await handler.clear_chat_state(chat_id=TEST_CHAT_ID)
+    assert await handler.finalize_reply(key=TEST_KEY, update=cast(Update, make_update()), text="hello") is None
+    await handler.handle_empty_reply(key=TEST_KEY)
+    await handler.clear_chat_state(key=TEST_KEY)
 
     with pytest.raises(NotImplementedError):
         await handler.on_activity_event(
-            chat_id=TEST_CHAT_ID,
+            key=TEST_KEY,
             block=AgentActivityBlock(kind="think", title="", status="in_progress", text="x"),
         )
 
@@ -122,19 +122,19 @@ async def test_normal_activity_handler_skips_reply_and_duplicate_stream_updates(
     handler = bot_module._NormalActivityModeHandler(bridge)
 
     await handler.on_activity_event(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         block=AgentActivityBlock(kind="reply", title="", status="in_progress", text="preview", activity_id="reply"),
     )
     await handler.on_activity_event(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         block=AgentActivityBlock(kind="execute", title="Run", status="in_progress", text="", activity_id="dup"),
     )
     await handler.on_activity_event(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         block=AgentActivityBlock(kind="execute", title="Run", status="in_progress", text="", activity_id="dup"),
     )
     await handler.on_activity_event(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         block=AgentActivityBlock(kind="execute", title="Run", status="completed", text="", activity_id="dup"),
     )
 
@@ -150,11 +150,11 @@ async def test_compact_permission_request_replaces_status_message_when_edit_fail
     bridge = make_compact_bridge()
     bot = EditFailingBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
 
-    await bridge._activity_handler(chat_id=TEST_CHAT_ID).on_permission_request(
+    await bridge._activity_handler(key=TEST_KEY).on_permission_request(
         request=PermissionRequest(
-            chat_id=TEST_CHAT_ID,
+            key=TEST_KEY,
             request_id="req-compact",
             tool_title="Run pwd",
             tool_call_id="call-compact",
@@ -166,34 +166,31 @@ async def test_compact_permission_request_replaces_status_message_when_edit_fail
 
     assert bot.deleted_message_ids == [(TEST_CHAT_ID, COMPACT_STATUS_MSG_ID)]
     assert len(bot.sent_messages) == 1
-    assert compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] == 1
+    assert compact_handler(bridge)._status_msg_id[TEST_KEY] == 1
 
 
 async def test_compact_and_verbose_handlers_return_early_without_app_or_reply_updates():
-    compact_handler = make_compact_bridge()._activity_handler(chat_id=TEST_CHAT_ID)
-    verbose_handler = make_verbose_bridge()._activity_handler(chat_id=TEST_CHAT_ID)
+    compact_handler = make_compact_bridge()._activity_handler(key=TEST_KEY)
+    verbose_handler = make_verbose_bridge()._activity_handler(key=TEST_KEY)
 
     await compact_handler.on_activity_event(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         block=AgentActivityBlock(kind="reply", title="", status="in_progress", text="preview", activity_id="reply"),
     )
     await verbose_handler.on_activity_event(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         block=AgentActivityBlock(kind="think", title="Thinking", status="in_progress", text="", activity_id="t1"),
     )
 
-    assert (
-        await verbose_handler.finalize_reply(chat_id=TEST_CHAT_ID, update=cast(Update, make_update()), text="hello")
-        is None
-    )
+    assert await verbose_handler.finalize_reply(key=TEST_KEY, update=cast(Update, make_update()), text="hello") is None
 
 
 async def test_compact_permission_request_returns_early_without_app():
-    handler = make_compact_bridge()._activity_handler(chat_id=TEST_CHAT_ID)
+    handler = make_compact_bridge()._activity_handler(key=TEST_KEY)
 
     await handler.on_permission_request(
         request=PermissionRequest(
-            chat_id=TEST_CHAT_ID,
+            key=TEST_KEY,
             request_id="req-no-app",
             tool_title="Run pwd",
             tool_call_id="call-no-app",
@@ -213,7 +210,7 @@ async def test_restart_requests_app_stop():
     update = make_update(with_message=True)
     stop_calls: list[str] = []
     bridge._app = cast(Application, SimpleNamespace(stop_running=lambda: stop_calls.append("stop")))
-    session_id = await service.new_session(chat_id=TEST_CHAT_ID, workspace=Path("/tmp/restart-workspace"))
+    session_id = await service.new_session(key=TEST_KEY, workspace=Path("/tmp/restart-workspace"))
 
     await bridge.restart(update, make_context())
 
@@ -234,7 +231,7 @@ async def test_restart_with_index_resumes_selected_candidate():
 
     await bridge.restart(update, make_context(args=["0"]))
 
-    assert service.loaded == (TEST_CHAT_ID, "s-resume-1", Path("/tmp/ws1"))
+    assert service.loaded == (TEST_KEY, "s-resume-1", Path("/tmp/ws1"))
     assert update.message is not None
     assert update.message.replies == ["Session resumed: s-resume-1 in /tmp/ws1"]
 
@@ -250,7 +247,7 @@ async def test_resume_candidate_with_restart_notice_keeps_relaunch_copy():
 
     resumed = await bridge._resume_candidate(
         update=cast(Update, update),
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         candidate=candidate,
         success_label="Session restarted",
         include_restart_notice=True,
@@ -293,7 +290,7 @@ async def test_restart_with_zero_index_resumes_first_candidate():
 
     await bridge.restart(update, make_context(args=["0"]))
 
-    assert service.loaded == (TEST_CHAT_ID, "s-resume-1", Path("/tmp/ws1"))
+    assert service.loaded == (TEST_KEY, "s-resume-1", Path("/tmp/ws1"))
     assert update.message is not None
     assert update.message.replies == ["Session resumed: s-resume-1 in /tmp/ws1"]
 
@@ -333,8 +330,8 @@ async def test_restart_with_two_workspace_args_reports_usage():
 
 async def test_restart_with_index_reports_list_error():
     class FailingListResumeService(ResumeService):
-        async def list_resumable_sessions(self, *, chat_id: int, workspace: Path | None = None):
-            del chat_id, workspace
+        async def list_resumable_sessions(self, *, key: ConversationKey, workspace: Path | None = None):
+            del key, workspace
             raise DummyListBoomError()
 
     service = FailingListResumeService()
@@ -540,7 +537,7 @@ async def test_resume_session_with_workspace_arg_loads_most_recent_for_workspace
 
     await bridge.resume_session(update, make_context(args=["/tmp/ws2"]))
 
-    assert service.loaded == (TEST_CHAT_ID, "s-resume-2", Path("/tmp/ws2"))
+    assert service.loaded == (TEST_KEY, "s-resume-2", Path("/tmp/ws2"))
     assert update.message is not None
     assert update.message.replies == ["Session resumed: s-resume-2 in /tmp/ws2"]
     assert bot.sent_messages == []
@@ -556,7 +553,7 @@ async def test_resume_session_with_index_arg_loads_selected_candidate():
 
     await bridge.resume_session(update, make_context(args=["1"]))
 
-    assert service.loaded == (TEST_CHAT_ID, "s-resume-2", Path("/tmp/ws2"))
+    assert service.loaded == (TEST_KEY, "s-resume-2", Path("/tmp/ws2"))
     assert update.message is not None
     assert update.message.replies == ["Session resumed: s-resume-2 in /tmp/ws2"]
 
@@ -585,7 +582,7 @@ async def test_resume_session_with_zero_index_reports_usage():
 
     await bridge.resume_session(update, make_context(args=["0"]))
 
-    assert service.loaded == (TEST_CHAT_ID, "s-resume-1", Path("/tmp/ws1"))
+    assert service.loaded == (TEST_KEY, "s-resume-1", Path("/tmp/ws1"))
     assert update.message is not None
     assert update.message.replies == ["Session resumed: s-resume-1 in /tmp/ws1"]
 
@@ -632,8 +629,8 @@ async def test_resume_session_reports_empty_results():
 
 async def test_resume_session_reports_list_error():
     class FailingListResumeService(ResumeService):
-        async def list_resumable_sessions(self, *, chat_id: int, workspace: Path | None = None):
-            del chat_id, workspace
+        async def list_resumable_sessions(self, *, key: ConversationKey, workspace: Path | None = None):
+            del key, workspace
             raise DummyListBoomError()
 
     service = FailingListResumeService()
@@ -663,15 +660,15 @@ async def test_new_session_autocreates_relative_workspace_and_reports_it(tmp_pat
 
 async def test_new_session_reports_invalid_workspace():
     class InvalidWorkspaceService:
-        async def new_session(self, *, chat_id: int, workspace):
-            del chat_id, workspace
+        async def new_session(self, *, key: ConversationKey, workspace):
+            del key, workspace
             raise ValueError("/missing")
 
-        async def prompt(self, *, chat_id: int, text: str):
-            del chat_id, text
+        async def prompt(self, *, key: ConversationKey, text: str):
+            del key, text
 
-        def get_workspace(self, *, chat_id: int):
-            del chat_id
+        def get_workspace(self, *, key: ConversationKey):
+            del key
 
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
     bridge = TelegramBridge(config=config, agent_service=cast(AgentService, InvalidWorkspaceService()))
@@ -685,15 +682,15 @@ async def test_new_session_reports_invalid_workspace():
 
 async def test_new_session_reports_process_stdio_error():
     class BrokenAgentService:
-        async def new_session(self, *, chat_id: int, workspace):
-            del chat_id, workspace
+        async def new_session(self, *, key: ConversationKey, workspace):
+            del key, workspace
             raise RuntimeError
 
-        async def prompt(self, *, chat_id: int, text: str):
-            del chat_id, text
+        async def prompt(self, *, key: ConversationKey, text: str):
+            del key, text
 
-        def get_workspace(self, *, chat_id: int):
-            del chat_id
+        def get_workspace(self, *, key: ConversationKey):
+            del key
 
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
     bridge = TelegramBridge(config=config, agent_service=cast(AgentService, BrokenAgentService()))
@@ -710,15 +707,15 @@ async def test_new_session_reports_generic_error():
         pass
 
     class UnexpectedService:
-        async def new_session(self, *, chat_id: int, workspace):
-            del chat_id, workspace
+        async def new_session(self, *, key: ConversationKey, workspace):
+            del key, workspace
             raise BoomError("boom")
 
-        async def prompt(self, *, chat_id: int, text: str):
-            del chat_id, text
+        async def prompt(self, *, key: ConversationKey, text: str):
+            del key, text
 
-        def get_workspace(self, *, chat_id: int):
-            del chat_id
+        def get_workspace(self, *, key: ConversationKey):
+            del key
 
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
     bridge = TelegramBridge(config=config, agent_service=cast(AgentService, UnexpectedService()))
@@ -756,7 +753,7 @@ async def test_first_prompt_starts_implicit_session_in_default_workspace(tmp_pat
 
     await bridge.on_message(update, make_context())
 
-    assert service.new_session_calls == [(TEST_CHAT_ID, tmp_path)]
+    assert service.new_session_calls == [(TEST_KEY, tmp_path)]
     assert update.message is not None
     assert update.message.replies == ["ok"]
 
@@ -768,18 +765,18 @@ async def test_implicit_start_lock_is_dropped_once_session_exists(tmp_path: Path
 
     await bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="hello"), make_context())
 
-    assert TEST_CHAT_ID not in bridge._implicit_start_locks_by_chat
+    assert TEST_KEY not in bridge._implicit_start_locks_by_key
 
 
 async def test_drop_implicit_start_lock_keeps_lock_when_expected_lock_differs():
     bridge = make_bridge()
     stored_lock = asyncio.Lock()
     different_lock = asyncio.Lock()
-    bridge._implicit_start_locks_by_chat[TEST_CHAT_ID] = stored_lock
+    bridge._implicit_start_locks_by_key[TEST_KEY] = stored_lock
 
-    bridge._drop_implicit_start_lock(chat_id=TEST_CHAT_ID, expected_lock=different_lock)
+    bridge._drop_implicit_start_lock(key=TEST_KEY, expected_lock=different_lock)
 
-    assert bridge._implicit_start_locks_by_chat[TEST_CHAT_ID] is stored_lock
+    assert bridge._implicit_start_locks_by_key[TEST_KEY] is stored_lock
 
 
 @pytest.mark.parametrize(
@@ -837,4 +834,4 @@ async def test_concurrent_first_prompts_start_only_one_implicit_session(tmp_path
     assert update_two.message is not None
     assert update_one.message.replies == ["ok"]
     assert update_two.message.replies == ["ok"]
-    assert TEST_CHAT_ID not in bridge._implicit_start_locks_by_chat
+    assert TEST_KEY not in bridge._implicit_start_locks_by_key

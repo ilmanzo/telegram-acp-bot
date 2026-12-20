@@ -9,7 +9,7 @@ import os
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from mcp.server.fastmcp import FastMCP
 from telegram import Bot, InputFile
@@ -67,11 +67,12 @@ async def telegram_send_attachment(
     resolved_mime = mime_type or loaded.guessed_mime or "application/octet-stream"
     bot = Bot(token=context.token)
     input_file = InputFile(BytesIO(loaded.raw), filename=loaded.filename)
+    thread_kwargs: dict[str, Any] = {} if context.thread_id is None else {"message_thread_id": context.thread_id}
     if resolved_mime.startswith("image/"):
-        await bot.send_photo(chat_id=context.chat_id, photo=input_file)
+        await bot.send_photo(chat_id=context.chat_id, photo=input_file, **thread_kwargs)
         delivered_as = "photo"
     else:
-        await bot.send_document(chat_id=context.chat_id, document=input_file)
+        await bot.send_document(chat_id=context.chat_id, document=input_file, **thread_kwargs)
         delivered_as = "document"
 
     return {

@@ -79,6 +79,10 @@ TELEGRAM_BOT_TOKEN
 TELEGRAM_ALLOWED_USER_IDS
   Comma-separated allowlist of Telegram numeric user IDs.
   Example: `123456,987654`.
+  This is the only authorization check, in private chats and in groups alike: it is applied to the user who
+  writes or presses a button, never to the chat. Everyone else is ignored (silently in groups). With no
+  allowlist at all the bot serves everybody, so set one before adding the bot to a group.
+  See {ref}`groups-and-topics`.
 
 TELEGRAM_ALLOWED_USERNAMES
   Comma-separated allowlist of Telegram usernames.
@@ -147,6 +151,7 @@ ACP_SCHEDULED_TASKS_DB
 
 ACP_MAX_SCHEDULED_TASKS_PER_CHAT
   Maximum number of scheduled tasks per chat that may be `pending` or `running` at the same time.
+  The cap counts the whole chat: the topics of a group share it.
   The cap covers tasks created by the agent through the MCP `schedule_task` tool and by the `/schedule` command; a task that finished or was cancelled no longer counts.
   A request over the cap is refused with an error that states the limit. See {ref}`scheduling-limits`.
   Must be a positive integer (default `20`); anything else is rejected at startup with an error naming the variable.

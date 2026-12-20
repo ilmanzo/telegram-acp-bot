@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
+from telegram_acp_bot.core.conversation import ConversationKey
+
 ACP_SCHEDULED_TASKS_DB_ENV = "ACP_SCHEDULED_TASKS_DB"
 ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV = "ACP_MAX_SCHEDULED_TASKS_PER_CHAT"
 DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT = 20
-"""Default cap on `pending` plus `running` tasks per chat."""
+"""Default cap on `pending` plus `running` tasks per chat (all topics of a chat share the cap)."""
 MAX_TASK_TEXT_LENGTH = 4000
 """Longest `prompt_text` or `notify_text`, in characters.
 
@@ -29,10 +31,11 @@ ScheduledTaskStatus = Literal["pending", "running", "done", "failed", "cancelled
 
 @dataclass(slots=True, frozen=True)
 class ScheduledTask:
-    """Persisted deferred task for one Telegram chat."""
+    """Persisted deferred task for one Telegram conversation: a chat, or one forum topic of it."""
 
     id: str
     chat_id: int
+    message_thread_id: int | None
     session_id: str | None
     anchor_message_id: int | None
     mode: ScheduledTaskMode
@@ -47,6 +50,12 @@ class ScheduledTask:
     finished_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+    @property
+    def key(self) -> ConversationKey:
+        """The conversation the task belongs to and replies in."""
+
+        return ConversationKey(self.chat_id, self.message_thread_id)
 
 
 class ScheduledTaskDeferredError(RuntimeError):

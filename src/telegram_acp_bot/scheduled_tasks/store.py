@@ -27,7 +27,7 @@ TIMESTAMP_AWARE_REQUIRED_ERROR = "timestamp must be timezone-aware"
 TIMESTAMP_OUT_OF_RANGE_ERROR = "timestamp is out of the supported date range"
 MAX_TASK_ATTEMPTS = 3
 """Maximum number of times a task may be started before an interruption marks it `failed`."""
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class RecoveryResult(NamedTuple):
@@ -152,6 +152,9 @@ class ScheduledTaskStore:
 
         Version 1: `attempt_count` used to also count deferrals, so it is meaningless for rows written by older
         versions. Pending rows restart at 0 and a row left `running` counts as its single in-flight attempt.
+
+        Version 2: adds the nullable `message_thread_id` column (forum topic of the task). Existing rows keep `NULL`,
+        which means "the chat itself", exactly where they were delivered before.
         """
 
         connection.execute("BEGIN IMMEDIATE")
@@ -159,6 +162,11 @@ class ScheduledTaskStore:
         if version < 1:
             connection.execute("UPDATE scheduled_tasks SET attempt_count = 0 WHERE status = 'pending'")
             connection.execute("UPDATE scheduled_tasks SET attempt_count = 1 WHERE status = 'running'")
+        if version < 2:  # noqa: PLR2004
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(scheduled_tasks)")}
+            if "message_thread_id" not in columns:
+                connection.execute("ALTER TABLE scheduled_tasks ADD COLUMN message_thread_id INTEGER")
+        if version < SCHEMA_VERSION:
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()
 
@@ -166,6 +174,7 @@ class ScheduledTaskStore:
         self,
         *,
         chat_id: int,
+        message_thread_id: int | None = None,
         session_id: str | None = None,
         anchor_message_id: int | None = None,
         mode: ScheduledTaskMode,
@@ -183,10 +192,12 @@ class ScheduledTaskStore:
         Raises {py:class}`ScheduledTaskRejectedError` when:
 
         - `prompt_text` or `notify_text` is longer than `MAX_TASK_TEXT_LENGTH`;
-        - *from_agent* is true, *mode* is `prompt_agent` and a `prompt_agent` task of the chat is `running`: the agent
-          is executing a scheduled prompt and must not queue another one (self-amplifying loop). Direct user requests
-          (`from_agent=False`) are not affected, and neither is `notify`;
-        - the chat already has `max_tasks_per_chat` tasks that are `pending` or `running`.
+        - *from_agent* is true, *mode* is `prompt_agent` and a `prompt_agent` task of the conversation (the chat, or
+          the forum topic given by *message_thread_id*) is `running`: the agent is executing a scheduled prompt and
+          must not queue another one (self-amplifying loop). Direct user requests (`from_agent=False`) are not
+          affected, and neither is `notify`;
+        - the chat already has `max_tasks_per_chat` tasks that are `pending` or `running`. The cap counts the whole
+          chat, so the topics of a group share it.
         """
 
         for name, text in (("prompt_text", prompt_text), ("notify_text", notify_text)):
@@ -198,6 +209,7 @@ class ScheduledTaskStore:
         task = ScheduledTask(
             id=uuid4().hex,
             chat_id=chat_id,
+            message_thread_id=message_thread_id,
             session_id=session_id,
             anchor_message_id=anchor_message_id,
             mode=mode,
@@ -216,13 +228,16 @@ class ScheduledTaskStore:
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if from_agent and mode == "prompt_agent":
-                self._reject_prompt_while_prompt_running(connection, chat_id=chat_id)
+                self._reject_prompt_while_prompt_running(
+                    connection, chat_id=chat_id, message_thread_id=message_thread_id
+                )
             self._reject_when_chat_is_full(connection, chat_id=chat_id)
             connection.execute(
                 """
                 INSERT INTO scheduled_tasks (
                     id,
                     chat_id,
+                    message_thread_id,
                     session_id,
                     anchor_message_id,
                     mode,
@@ -238,21 +253,27 @@ class ScheduledTaskStore:
                     created_at,
                     updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._serialize_task(task),
             )
         return task
 
     @staticmethod
-    def _reject_prompt_while_prompt_running(connection: sqlite3.Connection, *, chat_id: int) -> None:
+    def _reject_prompt_while_prompt_running(
+        connection: sqlite3.Connection, *, chat_id: int, message_thread_id: int | None
+    ) -> None:
         running = connection.execute(
-            "SELECT 1 FROM scheduled_tasks WHERE chat_id = ? AND mode = 'prompt_agent' AND status = 'running' LIMIT 1",
-            (chat_id,),
+            """
+            SELECT 1 FROM scheduled_tasks
+            WHERE chat_id = ? AND message_thread_id IS ? AND mode = 'prompt_agent' AND status = 'running'
+            LIMIT 1
+            """,
+            (chat_id, message_thread_id),
         ).fetchone()
         if running is not None:
             msg = (
-                "a scheduled prompt is running in this chat, and it cannot schedule another prompt_agent task "
+                "a scheduled prompt is running in this conversation, and it cannot schedule another prompt_agent task "
                 "(to prevent endless self-scheduling loops); use mode=notify instead, or ask the user to schedule "
                 "it with /schedule"
             )
@@ -285,10 +306,15 @@ class ScheduledTaskStore:
         self,
         *,
         chat_id: int,
+        message_thread_id: int | None = None,
         statuses: tuple[ScheduledTaskStatus, ...] = ("pending", "running"),
         limit: int = 10,
     ) -> list[ScheduledTask]:
-        """Return scheduled tasks for one chat, ordered for user-facing inspection."""
+        """Return scheduled tasks for one conversation, ordered for user-facing inspection.
+
+        The conversation is the chat plus *message_thread_id*: `None` selects the tasks of the chat itself (private
+        chat, group without topics, General topic), an id selects one forum topic.
+        """
 
         if not statuses or limit <= 0:
             return []
@@ -299,7 +325,7 @@ class ScheduledTaskStore:
                 f"""
                 SELECT *
                 FROM scheduled_tasks
-                WHERE chat_id = ? AND status IN ({placeholders})
+                WHERE chat_id = ? AND message_thread_id IS ? AND status IN ({placeholders})
                 ORDER BY
                     CASE status
                         WHEN 'pending' THEN 0
@@ -310,12 +336,12 @@ class ScheduledTaskStore:
                     created_at
                 LIMIT ?
                 """,
-                (chat_id, *statuses, limit),
+                (chat_id, message_thread_id, *statuses, limit),
             ).fetchall()
         return [self._row_to_task(row) for row in rows]
 
-    def cancel_task(self, *, chat_id: int, task_id: str) -> bool:
-        """Cancel one pending task for the given chat."""
+    def cancel_task(self, *, chat_id: int, task_id: str, message_thread_id: int | None = None) -> bool:
+        """Cancel one pending task of the given conversation (see {py:meth}`list_tasks_for_chat`)."""
 
         now = format_utc_timestamp(utc_now())
         with self._connect() as connection:
@@ -328,14 +354,15 @@ class ScheduledTaskStore:
                     last_error = NULL
                 WHERE id = ?
                   AND chat_id = ?
+                  AND message_thread_id IS ?
                   AND status = 'pending'
                 """,
-                (now, now, task_id, chat_id),
+                (now, now, task_id, chat_id, message_thread_id),
             )
         return cursor.rowcount > 0
 
-    def cancel_pending_tasks_for_chat(self, *, chat_id: int) -> int:
-        """Cancel all pending tasks for the given chat."""
+    def cancel_pending_tasks_for_chat(self, *, chat_id: int, message_thread_id: int | None = None) -> int:
+        """Cancel all pending tasks of the given conversation (see {py:meth}`list_tasks_for_chat`)."""
 
         now = format_utc_timestamp(utc_now())
         with self._connect() as connection:
@@ -347,9 +374,10 @@ class ScheduledTaskStore:
                     updated_at = ?,
                     last_error = NULL
                 WHERE chat_id = ?
+                  AND message_thread_id IS ?
                   AND status = 'pending'
                 """,
-                (now, now, chat_id),
+                (now, now, chat_id, message_thread_id),
             )
         return cursor.rowcount
 
@@ -507,8 +535,9 @@ class ScheduledTaskStore:
         chat_id: int,
         session_id: str | None,
         anchor_message_id: int,
+        message_thread_id: int | None = None,
     ) -> int:
-        """Attach pending unanchored tasks for the current chat/session to one anchor message."""
+        """Attach pending unanchored tasks for the current conversation/session to one anchor message."""
 
         now = format_utc_timestamp(utc_now())
         with self._connect() as connection:
@@ -518,11 +547,12 @@ class ScheduledTaskStore:
                     UPDATE scheduled_tasks
                     SET anchor_message_id = ?, updated_at = ?
                     WHERE chat_id = ?
+                      AND message_thread_id IS ?
                       AND status = 'pending'
                       AND anchor_message_id IS NULL
                       AND session_id IS NULL
                     """,
-                    (anchor_message_id, now, chat_id),
+                    (anchor_message_id, now, chat_id, message_thread_id),
                 )
             else:
                 cursor = connection.execute(
@@ -530,11 +560,12 @@ class ScheduledTaskStore:
                     UPDATE scheduled_tasks
                     SET anchor_message_id = ?, updated_at = ?
                     WHERE chat_id = ?
+                      AND message_thread_id IS ?
                       AND status = 'pending'
                       AND anchor_message_id IS NULL
                       AND session_id = ?
                     """,
-                    (anchor_message_id, now, chat_id, session_id),
+                    (anchor_message_id, now, chat_id, message_thread_id, session_id),
                 )
         return cursor.rowcount
 
@@ -555,6 +586,7 @@ class ScheduledTaskStore:
         return (
             task.id,
             task.chat_id,
+            task.message_thread_id,
             task.session_id,
             task.anchor_message_id,
             task.mode,
@@ -580,6 +612,7 @@ class ScheduledTaskStore:
         return ScheduledTask(
             id=str(row["id"]),
             chat_id=int(row["chat_id"]),
+            message_thread_id=None if row["message_thread_id"] is None else int(row["message_thread_id"]),
             session_id=None if row["session_id"] is None else str(row["session_id"]),
             anchor_message_id=None if row["anchor_message_id"] is None else int(row["anchor_message_id"]),
             mode=cast(ScheduledTaskMode, str(row["mode"])),

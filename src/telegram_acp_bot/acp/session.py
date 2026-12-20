@@ -11,6 +11,7 @@ from acp.core import ClientSideConnection
 from acp.schema import PermissionOption, RequestPermissionResponse
 
 from telegram_acp_bot.acp.models import PermissionMode
+from telegram_acp_bot.core.conversation import ConversationKey
 
 if TYPE_CHECKING:
     from telegram_acp_bot.acp.bounded_reader import BoundedLineReader
@@ -37,7 +38,7 @@ class _LiveSession:
 @dataclass(slots=True)
 class _PendingPermission:
     request_id: str
-    chat_id: int
+    key: ConversationKey
     acp_session_id: str
     tool_title: str
     tool_call_id: str

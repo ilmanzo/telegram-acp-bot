@@ -23,22 +23,22 @@ async def test_compact_on_activity_event_sends_initial_status_message():
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
     block = AgentActivityBlock(kind="think", title="Checking", status="in_progress", text="")
 
-    await bridge.on_activity_event(TEST_CHAT_ID, block)
+    await bridge.on_activity_event(TEST_KEY, block)
 
     assert len(bot.sent_messages) == 1
     status_text = cast(str, bot.sent_messages[0]["text"])
     assert status_text == "💡 Thinking."
-    assert TEST_CHAT_ID in compact_handler(bridge)._status_msg_id
+    assert TEST_KEY in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_on_activity_event_edits_existing_status_message():
     bridge = make_compact_bridge()
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
     block = AgentActivityBlock(kind="execute", title="Run ls", status="in_progress", text="")
 
-    await bridge.on_activity_event(TEST_CHAT_ID, block)
+    await bridge.on_activity_event(TEST_KEY, block)
 
     assert len(bot.sent_messages) == 0
     assert len(bot.edited_messages) == 1
@@ -57,54 +57,54 @@ async def test_compact_on_activity_event_send_failure_is_silent():
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
     block = AgentActivityBlock(kind="think", title="x", status="in_progress", text="")
 
-    await bridge.on_activity_event(TEST_CHAT_ID, block)
+    await bridge.on_activity_event(TEST_KEY, block)
 
-    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
+    assert TEST_KEY not in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_on_activity_event_edit_failure_is_silent():
     bridge = make_compact_bridge()
     bot = FailingEditBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
     block = AgentActivityBlock(kind="think", title="x", status="in_progress", text="")
 
-    await bridge.on_activity_event(TEST_CHAT_ID, block)
+    await bridge.on_activity_event(TEST_KEY, block)
 
-    assert compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] == COMPACT_STATUS_MSG_ID
+    assert compact_handler(bridge)._status_msg_id[TEST_KEY] == COMPACT_STATUS_MSG_ID
 
 
 async def test_compact_dispatch_reply_edits_status_message():
     bridge = make_compact_bridge()
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
     update = make_update(text="hello")
     reply = AgentReply(text="Final answer.")
 
-    await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+    await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert len(bot.edited_messages) == 1
     assert "Final answer." in cast(str, bot.edited_messages[0]["text"])
     assert update.message is not None
     assert update.message.replies == []
-    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
+    assert TEST_KEY not in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_dispatch_reply_fallback_on_edit_failure():
     bridge = make_compact_bridge()
     bot = FailingEditBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
     update = make_update(text="hello")
     reply = AgentReply(text="Final answer.")
 
-    await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+    await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert (TEST_CHAT_ID, COMPACT_STATUS_MSG_ID) in bot.deleted_message_ids
     assert update.message is not None
     assert "Final answer." in update.message.replies[-1]
-    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
+    assert TEST_KEY not in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_dispatch_reply_no_status_message_sends_normally():
@@ -114,7 +114,7 @@ async def test_compact_dispatch_reply_no_status_message_sends_normally():
     update = make_update(text="hello")
     reply = AgentReply(text="Final answer.")
 
-    await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+    await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert bot.edited_messages == []
     assert update.message is not None
@@ -125,11 +125,11 @@ async def test_compact_dispatch_reply_empty_text_deletes_status():
     bridge = make_compact_bridge()
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
     update = make_update(text="hello")
     reply = AgentReply(text="")
 
-    await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+    await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert (TEST_CHAT_ID, COMPACT_STATUS_MSG_ID) in bot.deleted_message_ids
     assert update.message is not None
@@ -143,7 +143,7 @@ async def test_compact_dispatch_reply_empty_text_no_status_is_noop():
     update = make_update(text="hello")
     reply = AgentReply(text="")
 
-    await bridge._dispatch_reply(chat_id=TEST_CHAT_ID, update=update, reply=reply)
+    await bridge._dispatch_reply(key=TEST_KEY, update=update, reply=reply)
 
     assert bot.deleted_message_ids == []
     assert update.message is not None
@@ -152,23 +152,23 @@ async def test_compact_dispatch_reply_empty_text_no_status_is_noop():
 
 async def test_finalize_compact_reply_without_app_sends_normally():
     bridge = make_compact_bridge()
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
     update = make_update(text="hello")
 
-    await compact_handler(bridge)._finalize(chat_id=TEST_CHAT_ID, update=update, text="Final answer.")
+    await compact_handler(bridge)._finalize(key=TEST_KEY, update=update, text="Final answer.")
 
     assert update.message is not None
     assert "Final answer." in update.message.replies[-1]
-    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
+    assert TEST_KEY not in compact_handler(bridge)._status_msg_id
 
 
 async def test_clear_compact_status_without_app_is_noop():
     bridge = make_compact_bridge()
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
 
-    await compact_handler(bridge)._clear_status(TEST_CHAT_ID)
+    await compact_handler(bridge)._clear_status(TEST_KEY)
 
-    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
+    assert TEST_KEY not in compact_handler(bridge)._status_msg_id
 
 
 async def test_clear_compact_status_no_status_is_noop():
@@ -176,7 +176,7 @@ async def test_clear_compact_status_no_status_is_noop():
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
 
-    await compact_handler(bridge)._clear_status(TEST_CHAT_ID)
+    await compact_handler(bridge)._clear_status(TEST_KEY)
 
     assert bot.deleted_message_ids == []
 
@@ -190,11 +190,11 @@ async def test_clear_compact_status_delete_failure_is_silent():
 
     bot = DeleteFailBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_KEY] = COMPACT_STATUS_MSG_ID
 
-    await compact_handler(bridge)._clear_status(TEST_CHAT_ID)
+    await compact_handler(bridge)._clear_status(TEST_KEY)
 
-    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
+    assert TEST_KEY not in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_live_activity_full_flow():
@@ -315,11 +315,11 @@ async def test_edit_markdown_in_chat_convert_error_returns_false_when_edit_fails
 async def test_verbose_final_reply_replaces_streamed_reply_preview_when_markdown_finishes():
 
     class StreamingMarkdownReplyService(LiveActivityService):
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
             del text, images, files
             assert self._activity_handler is not None
             await self._activity_handler(
-                chat_id,
+                key,
                 AgentActivityBlock(kind="reply", title="", status="in_progress", text="**bold", activity_id="reply"),
             )
             return AgentReply(text="**bold**")
@@ -348,7 +348,7 @@ async def test_verbose_final_reply_replaces_streamed_reply_preview_when_markdown
 async def test_verbose_final_reply_keeps_markdown_when_final_matches_streamed_preview():
 
     class StableStreamingMarkdownReplyService(LiveActivityService):
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
             del text, images, files
             reply = (
                 'Sí, pero te conviene separar `"extraer emails plausibles"` de '
@@ -359,7 +359,7 @@ async def test_verbose_final_reply_keeps_markdown_when_final_matches_streamed_pr
             )
             assert self._activity_handler is not None
             await self._activity_handler(
-                chat_id,
+                key,
                 AgentActivityBlock(kind="reply", title="", status="in_progress", text=reply, activity_id="reply"),
             )
             return AgentReply(text=reply)
@@ -389,9 +389,9 @@ async def test_verbose_finalize_reply_handles_empty_text_and_empty_chunks(mocker
     bridge = make_verbose_bridge()
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(chat_id=TEST_CHAT_ID))
+    handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(key=TEST_KEY))
     handler._store_message(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         slot_key="activity:reply",
         message=bot_module._VerboseActivityMessage(
             activity_id="reply",
@@ -402,10 +402,10 @@ async def test_verbose_finalize_reply_handles_empty_text_and_empty_chunks(mocker
         ),
     )
 
-    assert await handler.finalize_reply(chat_id=TEST_CHAT_ID, update=cast(Update, make_update()), text="") == 1
+    assert await handler.finalize_reply(key=TEST_KEY, update=cast(Update, make_update()), text="") == 1
 
     handler._store_message(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         slot_key="activity:reply",
         message=bot_module._VerboseActivityMessage(
             activity_id="reply",
@@ -417,9 +417,7 @@ async def test_verbose_finalize_reply_handles_empty_text_and_empty_chunks(mocker
     )
     mocker.patch.object(Sender, "render_markdown_chunks", return_value=[])
     assert (
-        await handler.finalize_reply(
-            chat_id=TEST_CHAT_ID, update=cast(Update, make_update()), text="still empty chunks"
-        )
+        await handler.finalize_reply(key=TEST_KEY, update=cast(Update, make_update()), text="still empty chunks")
         == SECOND_REPLY_MESSAGE_ID
     )
 
@@ -427,11 +425,11 @@ async def test_verbose_finalize_reply_handles_empty_text_and_empty_chunks(mocker
 async def test_verbose_final_reply_deletes_preview_when_final_edit_fails():
 
     class StreamingReplyService(LiveActivityService):
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
             del text, images, files
             assert self._activity_handler is not None
             await self._activity_handler(
-                chat_id,
+                key,
                 AgentActivityBlock(kind="reply", title="", status="in_progress", text="preview", activity_id="reply"),
             )
             return AgentReply(text="Final response.")
@@ -460,15 +458,15 @@ async def test_verbose_in_progress_updates_are_coalesced_before_editing(mocker):
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
 
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="reply", title="", status="in_progress", text="one", activity_id="reply"),
     )
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="reply", title="", status="in_progress", text="one two", activity_id="reply"),
     )
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="reply", title="", status="in_progress", text="one two three", activity_id="reply"),
     )
     await asyncio.sleep(0.03)
@@ -485,15 +483,15 @@ async def test_verbose_reset_clears_older_pending_preview_before_flush(mocker):
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
 
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="reply", title="", status="in_progress", text="one", activity_id="reply"),
     )
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="reply", title="", status="in_progress", text="one two", activity_id="reply"),
     )
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="reply", title="", status="in_progress", text="restart", activity_id="reply"),
     )
     await asyncio.sleep(0.03)
@@ -512,11 +510,11 @@ async def test_verbose_in_progress_long_preview_stays_single_message(mocker):
     longer_text = "a" * 5200
 
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="reply", title="", status="in_progress", text=long_text, activity_id="reply"),
     )
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="reply", title="", status="in_progress", text=longer_text, activity_id="reply"),
     )
     await asyncio.sleep(0.03)
@@ -527,7 +525,7 @@ async def test_verbose_in_progress_long_preview_stays_single_message(mocker):
 
 async def test_verbose_in_progress_preview_helpers_handle_missing_preview(mocker):
     bridge = make_verbose_bridge()
-    handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(chat_id=TEST_CHAT_ID))
+    handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(key=TEST_KEY))
     bot = DummyBot()
 
     mocker.patch.object(Sender, "render_markdown_preview_chunk", return_value=None)
@@ -535,13 +533,13 @@ async def test_verbose_in_progress_preview_helpers_handle_missing_preview(mocker
     assert (
         await handler._edit_in_progress_preview(
             bot=cast(Bot, bot),
-            chat_id=TEST_CHAT_ID,
+            key=TEST_KEY,
             message_id=123,
             text="preview",
         )
         is False
     )
-    assert await handler._send_in_progress_preview(bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, text="preview") is None
+    assert await handler._send_in_progress_preview(bot=cast(Bot, bot), key=TEST_KEY, text="preview") is None
 
 
 async def test_render_markdown_preview_chunk_handles_empty_and_fallback(mocker):
@@ -569,7 +567,7 @@ async def test_verbose_completed_event_without_active_message_sends_and_clears()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
 
     await bridge.on_activity_event(
-        TEST_CHAT_ID,
+        TEST_KEY,
         AgentActivityBlock(kind="execute", title="Run", status="completed", text="output", activity_id="exec-1"),
     )
 
@@ -578,24 +576,24 @@ async def test_verbose_completed_event_without_active_message_sends_and_clears()
 
 async def test_verbose_internal_helpers_cover_remaining_branches(mocker):
     bridge = make_verbose_bridge()
-    handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(chat_id=TEST_CHAT_ID))
+    handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(key=TEST_KEY))
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
 
-    assert await handler.finalize_reply(chat_id=TEST_CHAT_ID, update=cast(Update, make_update()), text="hello") is None
+    assert await handler.finalize_reply(key=TEST_KEY, update=cast(Update, make_update()), text="hello") is None
 
-    handler._clear_message(chat_id=TEST_CHAT_ID, slot_key="missing")
+    handler._clear_message(key=TEST_KEY, slot_key="missing")
 
     bridge._app = None
     await handler._apply_block_locked(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         slot_key="activity:reply",
         block=AgentActivityBlock(kind="reply", title="", status="in_progress", text="preview", activity_id="reply"),
     )
 
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
     handler._store_message(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         slot_key="activity:reply",
         message=bot_module._VerboseActivityMessage(
             activity_id="reply",
@@ -607,14 +605,14 @@ async def test_verbose_internal_helpers_cover_remaining_branches(mocker):
     )
     mocker.patch.object(Sender, "edit_markdown_in_chat", return_value=True)
     await handler._apply_block_locked(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         slot_key="activity:reply",
         block=AgentActivityBlock(kind="reply", title="", status="completed", text="done", activity_id="reply"),
     )
-    assert "activity:reply" not in handler._messages_by_chat.get(TEST_CHAT_ID, {})
+    assert "activity:reply" not in handler._messages_by_key.get(TEST_KEY, {})
 
     handler._store_message(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         slot_key="activity:reply",
         message=bot_module._VerboseActivityMessage(
             activity_id="reply",
@@ -627,31 +625,31 @@ async def test_verbose_internal_helpers_cover_remaining_branches(mocker):
     mocker.patch.object(handler, "_edit_in_progress_preview", return_value=False)
     mocked_send = mocker.patch.object(handler, "_send_in_progress_preview", return_value=None)
     await handler._apply_block_locked(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         slot_key="activity:reply",
         block=AgentActivityBlock(kind="reply", title="", status="in_progress", text="retry", activity_id="reply"),
     )
     assert mocked_send.called
-    assert "activity:reply" not in handler._messages_by_chat.get(TEST_CHAT_ID, {})
+    assert "activity:reply" not in handler._messages_by_key.get(TEST_KEY, {})
 
     mocked_message = SimpleNamespace(message_id=9)
     mocker.patch.object(Sender, "send_markdown_to_chat", return_value=mocked_message)
     await handler._apply_block_locked(
-        chat_id=TEST_CHAT_ID,
+        key=TEST_KEY,
         slot_key="activity:exec-2",
         block=AgentActivityBlock(kind="execute", title="Run", status="completed", text="done", activity_id="exec-2"),
     )
-    assert "activity:exec-2" not in handler._messages_by_chat.get(TEST_CHAT_ID, {})
+    assert "activity:exec-2" not in handler._messages_by_key.get(TEST_KEY, {})
 
 
 async def test_compact_stale_status_cleared_when_reply_is_none():
     """Compact status message is deleted when the prompt cycle exits without a final reply."""
 
     class LimitErrorCompactService(LiveActivityService):
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
             if self._activity_handler is not None:
                 await self._activity_handler(
-                    chat_id,
+                    key,
                     AgentActivityBlock(kind="think", title="Thinking…", status="in_progress", text=""),
                 )
             raise AgentOutputLimitExceededError(ACP_STDIO_LIMIT_ERROR)
@@ -666,7 +664,7 @@ async def test_compact_stale_status_cleared_when_reply_is_none():
 
     await bridge.on_message(update, context)
 
-    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
+    assert TEST_KEY not in compact_handler(bridge)._status_msg_id
     assert len(bot.deleted_message_ids) == 1
     assert update.message is not None
     assert "Agent output exceeded ACP stdio limit." in update.message.replies[-1]
@@ -674,7 +672,7 @@ async def test_compact_stale_status_cleared_when_reply_is_none():
 
 async def test_animate_compact_status_returns_when_app_is_missing():
     bridge = make_compact_bridge()
-    await compact_handler(bridge)._animate(chat_id=TEST_CHAT_ID, message_id=1)
+    await compact_handler(bridge)._animate(key=TEST_KEY, message_id=1)
 
 
 async def test_compact_rotating_dots_cycle(mocker):
@@ -685,7 +683,7 @@ async def test_compact_rotating_dots_cycle(mocker):
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
     block = AgentActivityBlock(kind="think", title="x", status="in_progress", text="")
 
-    await bridge.on_activity_event(TEST_CHAT_ID, block)
+    await bridge.on_activity_event(TEST_KEY, block)
 
     steps = 0
 
@@ -693,10 +691,10 @@ async def test_compact_rotating_dots_cycle(mocker):
         nonlocal steps
         steps += 1
         if steps >= stop_after_steps:
-            compact_handler(bridge)._status_label.pop(TEST_CHAT_ID, None)
+            compact_handler(bridge)._status_label.pop(TEST_KEY, None)
 
     mocker.patch("telegram_acp_bot.telegram.bridge.asyncio.sleep", side_effect=fake_sleep)
-    await compact_handler(bridge)._animate(chat_id=TEST_CHAT_ID, message_id=1)
+    await compact_handler(bridge)._animate(key=TEST_KEY, message_id=1)
 
     texts = [cast(str, bot.sent_messages[0]["text"])] + [cast(str, m["text"]) for m in bot.edited_messages]
     assert texts[0].startswith("💡 Thinking")
@@ -717,26 +715,26 @@ async def test_compact_concurrent_activity_sends_only_one_message():
     # create three separate status messages because all three coroutines would
     # read existing_msg_id=None before the first send_message completes.
     await asyncio.gather(
-        bridge.on_activity_event(TEST_CHAT_ID, block),
-        bridge.on_activity_event(TEST_CHAT_ID, block),
-        bridge.on_activity_event(TEST_CHAT_ID, block),
+        bridge.on_activity_event(TEST_KEY, block),
+        bridge.on_activity_event(TEST_KEY, block),
+        bridge.on_activity_event(TEST_KEY, block),
     )
 
     assert len(bot.sent_messages) == 1, "Only one status message should be created"
-    assert TEST_CHAT_ID in compact_handler(bridge)._status_msg_id
-    assert TEST_CHAT_ID in compact_handler(bridge)._status_tasks
+    assert TEST_KEY in compact_handler(bridge)._status_msg_id
+    assert TEST_KEY in compact_handler(bridge)._status_tasks
 
 
 async def test_compact_live_activity_full_flow_multi_activity():
     """Integration: compact mode keeps one status message across multiple activity updates."""
 
     class MultiActivityService(LiveActivityService):
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
             del text, images, files
             if self._activity_handler is not None:
                 for kind in ("think", "execute"):
                     await self._activity_handler(
-                        chat_id,
+                        key,
                         AgentActivityBlock(kind=kind, title="Working", status="in_progress", text=""),
                     )
             return AgentReply(text="Done!")
@@ -761,11 +759,11 @@ async def test_compact_live_activity_full_flow_multi_activity():
 async def test_normal_activity_state_is_cleared_after_successful_prompt_cycle():
 
     class ReusedActivityIdService(LiveActivityService):
-        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
+        async def prompt(self, *, key: ConversationKey, text: str, images=(), files=()):
             del images, files
             assert self._activity_handler is not None
             await self._activity_handler(
-                chat_id,
+                key,
                 AgentActivityBlock(
                     kind="execute",
                     title="Run command",
