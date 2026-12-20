@@ -86,6 +86,8 @@ from telegram_acp_bot.telegram.constants import (
     REPLY_LABEL,
     RESUME_CALLBACK_PARTS,
     RESUME_CALLBACK_PREFIX,
+    RESUME_EXPIRED_TEXT,
+    RESUME_INVALID_TEXT,
     RESUME_KEYBOARD_MAX_ROWS,
     SCHEDULE_COMMAND_USAGE,
     SCHEDULED_CALLBACK_PARTS,
@@ -99,6 +101,7 @@ from telegram_acp_bot.telegram.models import (
     AgentService,
     ChatRequiredError,
     _PendingPrompt,
+    _PendingResumeChoices,
     _PromptInput,
     _RestartArgs,
     _ResumeArgs,
@@ -133,7 +136,7 @@ class TelegramBridge:
         self._restart_requested = False
         self._activity_mode_by_chat: dict[int, ActivityMode] = {}
         self._implicit_start_locks_by_chat: dict[int, asyncio.Lock] = {}
-        self._pending_resume_choices_by_chat: dict[int, tuple[ResumableSession, ...]] = {}
+        self._pending_resume_choices_by_chat: dict[int, _PendingResumeChoices] = {}
         self._chat_prompt_locks: dict[int, asyncio.Lock] = {}
         self._pending_prompts_by_chat: dict[int, _PendingPrompt] = {}
         self._queue_drain_tasks: set[asyncio.Task[None]] = set()
@@ -285,8 +288,9 @@ class TelegramBridge:
             await self._resume_candidate(update=update, chat_id=chat_id, candidate=candidates[0])
             return
 
-        self._pending_resume_choices_by_chat[chat_id] = candidates
-        keyboard = self._resume_keyboard(candidates=candidates)
+        pending = _PendingResumeChoices(candidates=candidates)
+        self._pending_resume_choices_by_chat[chat_id] = pending
+        keyboard = self._resume_keyboard(pending=pending)
         message = "Pick a session to resume:"
         await self._app.bot.send_message(
             chat_id=chat_id,
@@ -665,7 +669,7 @@ class TelegramBridge:
         selection = await self._resolve_resume_selection(update=update, query=query)
         if selection is None:
             return
-        chat_id, candidate = selection
+        chat_id, pending, candidate = selection
 
         try:
             with bind_log_context(chat_id=chat_id, session_id=candidate.session_id):
@@ -682,6 +686,7 @@ class TelegramBridge:
                     candidate.session_id,
                     candidate.workspace,
                 )
+            self._pending_resume_choices_by_chat.setdefault(chat_id, pending)
             await query.answer("Failed to resume.")
             await self._reply(update, f"Failed to resume session `{candidate.session_id}`: {exc}")
             return
@@ -692,7 +697,6 @@ class TelegramBridge:
             await query.edit_message_text(selected_message)
         except TelegramError:
             await query.edit_message_reply_markup(reply_markup=None)
-        self._pending_resume_choices_by_chat.pop(chat_id, None)
         await self._reply(update, f"Session resumed: `{session_id}` in `{candidate.workspace}`")
 
     async def on_scheduled_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -809,26 +813,33 @@ class TelegramBridge:
         *,
         update: Update,
         query: CallbackQuery,
-    ) -> tuple[int, ResumableSession] | None:
-        index = self._resume_index(query.data or "")
-        if index is None:
-            await query.answer("Invalid selection.")
+    ) -> tuple[int, _PendingResumeChoices, ResumableSession] | None:
+        """Claim the picker choice a callback refers to, or answer why it cannot be used.
+
+        The pending choices are removed on success so a second click cannot resume twice;
+        the caller restores them if loading fails.
+        """
+        choice = self._resume_choice(query.data or "")
+        if choice is None:
+            await query.answer(RESUME_INVALID_TEXT, show_alert=True)
             return None
+        nonce, index = choice
 
         chat_id = self._chat_id_from_update_or_query(update=update, query=query)
         if chat_id is None:
             await query.answer("Missing chat.")
             return None
 
-        candidates = self._pending_resume_choices_by_chat.get(chat_id)
-        if candidates is None:
-            await query.answer("Selection expired.")
+        pending = self._pending_resume_choices_by_chat.get(chat_id)
+        if pending is None or pending.nonce != nonce:
+            await query.answer(RESUME_EXPIRED_TEXT, show_alert=True)
             return None
-        if index < 0 or index >= len(candidates):
+        if index >= len(pending.candidates):
             await query.answer("Invalid selection.")
             return None
 
-        return chat_id, candidates[index]
+        del self._pending_resume_choices_by_chat[chat_id]
+        return chat_id, pending, pending.candidates[index]
 
     async def _resume_candidate(
         self,
@@ -1452,12 +1463,12 @@ class TelegramBridge:
         return InlineKeyboardMarkup(rows)
 
     @staticmethod
-    def _resume_keyboard(*, candidates: tuple[ResumableSession, ...]) -> InlineKeyboardMarkup:
+    def _resume_keyboard(*, pending: _PendingResumeChoices) -> InlineKeyboardMarkup:
         rows: list[list[InlineKeyboardButton]] = []
-        for index, candidate in enumerate(candidates[:RESUME_KEYBOARD_MAX_ROWS]):
+        for index, candidate in enumerate(pending.candidates[:RESUME_KEYBOARD_MAX_ROWS]):
             title = candidate.title.strip() or candidate.session_id
             label = f"{index}. {title}"[:48]
-            callback_data = f"{RESUME_CALLBACK_PREFIX}|{index}"
+            callback_data = f"{RESUME_CALLBACK_PREFIX}|{pending.nonce}|{index}"
             rows.append([InlineKeyboardButton(text=label, callback_data=callback_data)])
         return InlineKeyboardMarkup(rows)
 
@@ -1546,14 +1557,15 @@ class TelegramBridge:
         return None
 
     @staticmethod
-    def _resume_index(data: str) -> int | None:
-        parts = data.split("|", maxsplit=1)
+    def _resume_choice(data: str) -> tuple[str, int] | None:
+        """Parse `resume|<nonce>|<index>`; older `resume|<index>` keyboards yield `None`."""
+        parts = data.split("|")
         if len(parts) != RESUME_CALLBACK_PARTS:
             return None
-        _, raw_index = parts
-        if not raw_index.isdigit():
+        _, nonce, raw_index = parts
+        if not nonce or not (raw_index.isascii() and raw_index.isdigit()):
             return None
-        return int(raw_index)
+        return nonce, int(raw_index)
 
     async def _list_visible_scheduled_tasks(self, *, chat_id: int) -> list[ScheduledTask]:
         if self._scheduled_task_store is None:

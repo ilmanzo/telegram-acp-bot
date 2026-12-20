@@ -6,8 +6,14 @@ from datetime import UTC, datetime, timedelta
 
 from telegram_acp_bot.scheduled_tasks import ScheduledTaskStore
 from telegram_acp_bot.telegram.bridge import TelegramBridge
-from telegram_acp_bot.telegram.constants import SCHEDULED_KEYBOARD_MAX_ROWS
+from telegram_acp_bot.telegram.constants import (
+    RESUME_EXPIRED_TEXT,
+    RESUME_INVALID_TEXT,
+    SCHEDULED_KEYBOARD_MAX_ROWS,
+)
 from tests.telegram.support import *
+
+TELEGRAM_CALLBACK_DATA_MAX_BYTES = 64
 
 
 async def test_on_text_plain_reply_when_response_has_no_entities():
@@ -520,7 +526,7 @@ async def test_resume_keyboard_limits_to_ten_entries():
         )
         for index in range(12)
     )
-    keyboard = TelegramBridge._resume_keyboard(candidates=candidates)
+    keyboard = TelegramBridge._resume_keyboard(pending=_PendingResumeChoices(candidates=candidates))
     assert len(keyboard.inline_keyboard) == RESUME_KEYBOARD_MAX_ROWS
     assert keyboard.inline_keyboard[0][0].text.startswith("0. ")
     assert keyboard.inline_keyboard[1][0].text.startswith("1. ")
@@ -1217,9 +1223,58 @@ async def test_on_permission_callback_handles_unexpected_exception():
     assert callback.answers[-1] == "Permission action failed."
 
 
-async def test_on_resume_callback_invalid_cases():
-    bridge = make_bridge()
-    update_no_query = cast(
+def make_resume_callback_update(
+    callback: DummyCallbackQuery, *, effective_chat_id: int | None = TEST_CHAT_ID
+) -> Update:
+    return cast(
+        Update,
+        SimpleNamespace(
+            effective_user=SimpleNamespace(id=1),
+            effective_chat=None if effective_chat_id is None else SimpleNamespace(id=effective_chat_id),
+            callback_query=callback,
+            message=DummyMessage("trigger"),
+        ),
+    )
+
+
+async def open_resume_picker(bridge: TelegramBridge, bot: DummyBot | None = None) -> list[str]:
+    bot = bot or DummyBot()
+    bridge._app = cast(Application, SimpleNamespace(bot=bot))
+    await bridge.resume_session(make_update(chat_id=TEST_CHAT_ID), make_context())
+    markup = cast(InlineKeyboardMarkup, bot.sent_messages[-1]["reply_markup"])
+    return [cast(str, button.callback_data) for row in markup.inline_keyboard for button in row]
+
+
+def make_resume_bridge(service: ResumeService) -> TelegramBridge:
+    return TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
+        agent_service=cast(AgentService, service),
+    )
+
+
+async def test_resume_keyboard_callback_data_fits_telegram_limit_in_worst_case():
+    service = ResumeService()
+    service.items = tuple(
+        ResumableSession(
+            session_id=f"s-{index}",
+            workspace=Path("/tmp/ws"),
+            title=f"title {index}",
+            updated_at="2026-03-02T12:00:00Z",
+        )
+        for index in range(RESUME_KEYBOARD_MAX_ROWS + 5)
+    )
+    bridge = make_resume_bridge(service)
+
+    data = await open_resume_picker(bridge)
+
+    assert len(data) == RESUME_KEYBOARD_MAX_ROWS
+    assert all(len(item.encode()) <= TELEGRAM_CALLBACK_DATA_MAX_BYTES for item in data)
+    assert len(set(data)) == len(data)
+
+
+async def test_on_resume_callback_no_query_is_ignored():
+    bridge = make_resume_bridge(ResumeService())
+    update = cast(
         Update,
         SimpleNamespace(
             effective_user=SimpleNamespace(id=1),
@@ -1228,145 +1283,225 @@ async def test_on_resume_callback_invalid_cases():
             message=None,
         ),
     )
-    await bridge.on_resume_callback(update_no_query, make_context())
-
-    callback_invalid = DummyCallbackQuery("resume")
-    update_invalid = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
-            callback_query=callback_invalid,
-            message=None,
-        ),
-    )
-    await bridge.on_resume_callback(update_invalid, make_context())
-    assert callback_invalid.answers[-1] == "Invalid selection."
-
-    callback_non_digit = DummyCallbackQuery("resume|x")
-    update_non_digit = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
-            callback_query=callback_non_digit,
-            message=None,
-        ),
-    )
-    await bridge.on_resume_callback(update_non_digit, make_context())
-    assert callback_non_digit.answers[-1] == "Invalid selection."
+    await bridge.on_resume_callback(update, make_context())
 
 
-async def test_on_resume_callback_selection_expired_and_missing_chat():
-    bridge = make_bridge()
+@pytest.mark.parametrize("data", ["resume", "resume|x", "resume|0|x", "resume||0", "resume|abc|0|1", "resume|abc|²"])
+async def test_on_resume_callback_malformed_data_is_rejected(data: str):
+    service = ResumeService()
+    bridge = make_resume_bridge(service)
+    await open_resume_picker(bridge)
+    callback = DummyCallbackQuery(data)
 
-    callback_expired = DummyCallbackQuery("resume|0")
-    update_expired = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
-            callback_query=callback_expired,
-            message=None,
-        ),
-    )
-    await bridge.on_resume_callback(update_expired, make_context())
-    assert callback_expired.answers[-1] == "Selection expired."
+    await bridge.on_resume_callback(make_resume_callback_update(callback), make_context())
 
-    callback_missing_chat = DummyCallbackQuery("resume|0")
-    callback_missing_chat.message = None
-    update_missing_chat = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=None,
-            callback_query=callback_missing_chat,
-            message=None,
-        ),
-    )
-    await bridge.on_resume_callback(update_missing_chat, make_context())
-    assert callback_missing_chat.answers[-1] == "Missing chat."
+    assert callback.answers[-1] == RESUME_INVALID_TEXT
+    assert callback.alerts[-1]
+    assert service.loaded is None
+    assert TEST_CHAT_ID in bridge._pending_resume_choices_by_chat
 
 
-async def test_on_resume_callback_access_denied_and_invalid_index():
+@pytest.mark.parametrize("legacy_data", ["resume|0", "resume|1"])
+async def test_on_resume_callback_legacy_index_only_data_loads_nothing(legacy_data: str):
+    service = ResumeService()
+    bridge = make_resume_bridge(service)
+    await open_resume_picker(bridge)
+    callback = DummyCallbackQuery(legacy_data)
+
+    await bridge.on_resume_callback(make_resume_callback_update(callback), make_context())
+
+    assert callback.answers[-1] == RESUME_INVALID_TEXT
+    assert service.loaded is None
+    assert TEST_CHAT_ID in bridge._pending_resume_choices_by_chat
+
+
+async def test_on_resume_callback_without_pending_choices_is_expired():
+    service = ResumeService()
+    bridge = make_resume_bridge(service)
+    callback = DummyCallbackQuery("resume|abcd1234|0")
+
+    await bridge.on_resume_callback(make_resume_callback_update(callback), make_context())
+
+    assert callback.answers[-1] == RESUME_EXPIRED_TEXT
+    assert callback.alerts[-1]
+    assert service.loaded is None
+
+
+async def test_on_resume_callback_missing_chat():
+    bridge = make_resume_bridge(ResumeService())
+    callback = DummyCallbackQuery("resume|abcd1234|0")
+    callback.message = None
+
+    await bridge.on_resume_callback(make_resume_callback_update(callback, effective_chat_id=None), make_context())
+
+    assert callback.answers[-1] == "Missing chat."
+
+
+async def test_on_resume_callback_access_denied():
     service = ResumeService()
     bridge = TelegramBridge(
         config=make_config(token="TOKEN", allowed_user_ids=[999], workspace="."),
         agent_service=cast(AgentService, service),
     )
-    callback_denied = DummyCallbackQuery("resume|0")
-    update_denied = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
-            callback_query=callback_denied,
-            message=None,
-        ),
-    )
-    await bridge.on_resume_callback(update_denied, make_context())
-    assert callback_denied.answers[-1] == "Access denied."
+    callback = DummyCallbackQuery("resume|abcd1234|0")
 
-    bridge_ok = TelegramBridge(
-        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
-        agent_service=cast(AgentService, service),
-    )
-    bridge_ok._pending_resume_choices_by_chat[TEST_CHAT_ID] = service.items
-    callback_invalid_index = DummyCallbackQuery("resume|99")
-    update_invalid_index = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
-            callback_query=callback_invalid_index,
-            message=None,
-        ),
-    )
-    await bridge_ok.on_resume_callback(update_invalid_index, make_context())
-    assert callback_invalid_index.answers[-1] == "Invalid selection."
+    await bridge.on_resume_callback(make_resume_callback_update(callback), make_context())
+
+    assert callback.answers[-1] == "Access denied."
+    assert service.loaded is None
 
 
-async def test_on_resume_callback_success_and_failure_paths():
+async def test_on_resume_callback_index_out_of_range_for_current_nonce():
     service = ResumeService()
-    bridge = TelegramBridge(
-        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
-        agent_service=cast(AgentService, service),
-    )
-    candidates = service.items
-    bridge._pending_resume_choices_by_chat[TEST_CHAT_ID] = candidates
-    callback = DummyCallbackQuery("resume|1")
-    update = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
-            callback_query=callback,
-            message=DummyMessage("trigger"),
-        ),
-    )
-    await bridge.on_resume_callback(update, make_context())
+    bridge = make_resume_bridge(service)
+    data = await open_resume_picker(bridge)
+    nonce = data[0].split("|")[1]
+    callback = DummyCallbackQuery(f"resume|{nonce}|99")
+
+    await bridge.on_resume_callback(make_resume_callback_update(callback), make_context())
+
+    assert callback.answers[-1] == "Invalid selection."
+    assert service.loaded is None
+
+
+async def test_on_resume_callback_success_consumes_choices_and_double_click_loads_once():
+    service = ResumeService()
+    bridge = make_resume_bridge(service)
+    data = await open_resume_picker(bridge)
+
+    callback = DummyCallbackQuery(data[1])
+    await bridge.on_resume_callback(make_resume_callback_update(callback), make_context())
+
     assert callback.answers[-1] == "Session resumed."
     assert callback.edited_text is not None
     assert "Resumed session: s-resume-2" in callback.edited_text
     assert "Workspace: /tmp/ws2" in callback.edited_text
     assert "Title: Second session" in callback.edited_text
+    assert service.loaded == (TEST_CHAT_ID, "s-resume-2", Path("/tmp/ws2"))
     assert TEST_CHAT_ID not in bridge._pending_resume_choices_by_chat
 
+    service.loaded = None
+    second = DummyCallbackQuery(data[0])
+    await bridge.on_resume_callback(make_resume_callback_update(second), make_context())
+
+    assert second.answers[-1] == RESUME_EXPIRED_TEXT
+    assert service.loaded is None
+
+
+async def test_on_resume_callback_concurrent_double_click_loads_once():
+    loading = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowResumeService(ResumeService):
+        load_calls = 0
+
+        async def load_session(self, *, chat_id: int, session_id: str, workspace: Path) -> str:
+            self.load_calls += 1
+            loading.set()
+            await release.wait()
+            return await super().load_session(chat_id=chat_id, session_id=session_id, workspace=workspace)
+
+    service = SlowResumeService()
+    bridge = make_resume_bridge(service)
+    data = await open_resume_picker(bridge)
+    first = DummyCallbackQuery(data[0])
+    second = DummyCallbackQuery(data[0])
+
+    first_task = asyncio.create_task(bridge.on_resume_callback(make_resume_callback_update(first), make_context()))
+    await loading.wait()
+    await bridge.on_resume_callback(make_resume_callback_update(second), make_context())
+    release.set()
+    await first_task
+
+    assert service.load_calls == 1
+    assert second.answers[-1] == RESUME_EXPIRED_TEXT
+    assert first.answers[-1] == "Session resumed."
+
+
+async def test_on_resume_callback_failure_keeps_choices_for_retry():
+    service = ResumeService()
     service.fail_load = True
-    bridge._pending_resume_choices_by_chat[TEST_CHAT_ID] = candidates
-    callback_fail = DummyCallbackQuery("resume|0")
-    update_fail = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
-            callback_query=callback_fail,
-            message=DummyMessage("trigger"),
-        ),
-    )
-    await bridge.on_resume_callback(update_fail, make_context())
-    assert callback_fail.answers[-1] == "Failed to resume."
+    bridge = make_resume_bridge(service)
+    data = await open_resume_picker(bridge)
+
+    callback = DummyCallbackQuery(data[0])
+    await bridge.on_resume_callback(make_resume_callback_update(callback), make_context())
+    assert callback.answers[-1] == "Failed to resume."
     assert TEST_CHAT_ID in bridge._pending_resume_choices_by_chat
+
+    service.fail_load = False
+    retry = DummyCallbackQuery(data[0])
+    await bridge.on_resume_callback(make_resume_callback_update(retry), make_context())
+    assert retry.answers[-1] == "Session resumed."
+    assert service.loaded == (TEST_CHAT_ID, "s-resume-1", Path("/tmp/ws1"))
+
+
+async def test_on_resume_callback_failure_does_not_restore_over_newer_picker():
+    class ReopeningResumeService(ResumeService):
+        bridge: TelegramBridge | None = None
+        newer_data: list[str] | None = None
+
+        async def load_session(self, *, chat_id: int, session_id: str, workspace: Path) -> str:
+            assert self.bridge is not None
+            self.newer_data = await open_resume_picker(self.bridge)
+            raise DummyLoadFailedError
+
+    service = ReopeningResumeService()
+    bridge = make_resume_bridge(service)
+    service.bridge = bridge
+    old_data = await open_resume_picker(bridge)
+
+    await bridge.on_resume_callback(
+        make_resume_callback_update(DummyCallbackQuery(old_data[0])),
+        make_context(),
+    )
+
+    assert service.newer_data is not None
+    assert service.newer_data != old_data
+    stale = DummyCallbackQuery(old_data[0])
+    await bridge.on_resume_callback(make_resume_callback_update(stale), make_context())
+    assert stale.answers[-1] == RESUME_EXPIRED_TEXT
+
+
+async def test_on_resume_callback_stale_keyboard_does_not_load_from_newer_list():
+    service = ResumeService()
+    bridge = make_resume_bridge(service)
+    old_data = await open_resume_picker(bridge)
+    service.items = tuple(reversed(service.items))
+    new_data = await open_resume_picker(bridge)
+    assert old_data != new_data
+
+    stale = DummyCallbackQuery(old_data[0])
+    await bridge.on_resume_callback(make_resume_callback_update(stale), make_context())
+
+    assert stale.answers[-1] == RESUME_EXPIRED_TEXT
+    assert stale.alerts[-1]
+    assert stale.edited_text is None
+    assert service.loaded is None
+    assert TEST_CHAT_ID in bridge._pending_resume_choices_by_chat
+
+    fresh = DummyCallbackQuery(new_data[0])
+    await bridge.on_resume_callback(make_resume_callback_update(fresh), make_context())
+
+    assert fresh.answers[-1] == "Session resumed."
+    assert service.loaded == (TEST_CHAT_ID, "s-resume-2", Path("/tmp/ws2"))
+
+
+async def test_on_resume_callback_keyboard_from_other_chat_is_not_valid_here():
+    service = ResumeService()
+    bridge = make_resume_bridge(service)
+    data = await open_resume_picker(bridge)
+    other_chat_id = TEST_CHAT_ID + 1
+
+    callback = DummyCallbackQuery(data[0])
+    callback.message = SimpleNamespace(text="x", chat=SimpleNamespace(id=other_chat_id))
+    await bridge.on_resume_callback(
+        make_resume_callback_update(callback, effective_chat_id=other_chat_id),
+        make_context(),
+    )
+
+    assert callback.answers[-1] == RESUME_EXPIRED_TEXT
+    assert service.loaded is None
 
 
 async def test_on_resume_callback_fallback_to_clear_markup_on_edit_error():
@@ -1376,45 +1511,24 @@ async def test_on_resume_callback_fallback_to_clear_markup_on_edit_error():
             raise MarkdownFailureError
 
     service = ResumeService()
-    bridge = TelegramBridge(
-        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
-        agent_service=cast(AgentService, service),
-    )
-    bridge._pending_resume_choices_by_chat[TEST_CHAT_ID] = service.items
-    callback = FailingEditCallbackQuery("resume|0")
-    update = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
-            callback_query=callback,
-            message=DummyMessage("trigger"),
-        ),
-    )
+    bridge = make_resume_bridge(service)
+    data = await open_resume_picker(bridge)
+    callback = FailingEditCallbackQuery(data[0])
 
-    await bridge.on_resume_callback(update, make_context())
+    await bridge.on_resume_callback(make_resume_callback_update(callback), make_context())
+
     assert callback.answers[-1] == "Session resumed."
     assert callback.reply_markup_cleared
 
 
 async def test_on_resume_callback_uses_query_message_chat_when_effective_chat_missing():
     service = ResumeService()
-    bridge = TelegramBridge(
-        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
-        agent_service=cast(AgentService, service),
-    )
-    bridge._pending_resume_choices_by_chat[TEST_CHAT_ID] = service.items
-    callback = DummyCallbackQuery("resume|0")
-    update = cast(
-        Update,
-        SimpleNamespace(
-            effective_user=SimpleNamespace(id=1),
-            effective_chat=None,
-            callback_query=callback,
-            message=DummyMessage("trigger"),
-        ),
-    )
-    await bridge.on_resume_callback(update, make_context())
+    bridge = make_resume_bridge(service)
+    data = await open_resume_picker(bridge)
+    callback = DummyCallbackQuery(data[0])
+
+    await bridge.on_resume_callback(make_resume_callback_update(callback, effective_chat_id=None), make_context())
+
     assert callback.answers[-1] == "Session resumed."
 
 

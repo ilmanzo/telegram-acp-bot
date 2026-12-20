@@ -108,6 +108,7 @@ from telegram_acp_bot.telegram.models import (  # noqa: F401
     AgentService,
     ChatRequiredError,
     _PendingPrompt,
+    _PendingResumeChoices,
     _PromptInput,
     _QueuedVerboseBlock,
     _RestartArgs,

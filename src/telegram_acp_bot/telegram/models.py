@@ -39,6 +39,14 @@ class _ResumeArgs:
 
 
 @dataclass(slots=True, frozen=True)
+class _PendingResumeChoices:
+    """Candidates offered by one `/resume` picker, tagged so older pickers can be told apart."""
+
+    candidates: tuple[ResumableSession, ...]
+    nonce: str = field(default_factory=lambda: uuid4().hex[:8])
+
+
+@dataclass(slots=True, frozen=True)
 class _RestartArgs:
     resume_index: int | None
     workspace: Path | None

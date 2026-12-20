@@ -61,6 +61,8 @@ This resumes the most recent session in that workspace.
 
 When you tap a button, the bot calls ACP `session/load` and switches the active conversation for that chat.
 
+Only the buttons from the latest `/resume` in a chat work, and only once. If you tap a button from an older `/resume` message, or tap a second time after a session was resumed, the bot answers `Selection expired. Run /resume again.` and loads nothing. If loading fails, the same buttons stay usable so you can retry.
+
 `/resume` accepts either an index or a workspace path (not both in the same command).
 
 If your agent does not support ACP `session/list`, `/resume` will report it.

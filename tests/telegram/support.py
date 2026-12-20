@@ -39,6 +39,7 @@ from telegram_acp_bot.telegram.bot import (
     ChatRequiredError,
     TelegramBridge,
     _PendingPrompt,
+    _PendingResumeChoices,
     _PromptInput,
     build_application,
     make_config,
@@ -257,12 +258,14 @@ class DummyCallbackQuery:
         self.data = data
         self.message = SimpleNamespace(text="Permission required\nRun ls", chat=SimpleNamespace(id=TEST_CHAT_ID))
         self.answers: list[str] = []
+        self.alerts: list[bool] = []
         self.reply_markup_cleared = False
         self.edited_text: str | None = None
         self.edited_kwargs: dict[str, object] = {}
 
-    async def answer(self, text: str) -> None:
+    async def answer(self, text: str, show_alert: bool = False) -> None:
         self.answers.append(text)
+        self.alerts.append(show_alert)
 
     async def edit_message_reply_markup(self, *, reply_markup: object | None = None) -> None:
         self.reply_markup_cleared = reply_markup is None
@@ -640,6 +643,7 @@ __all__ = [
     "TelegramError",
     "Update",
     "_PendingPrompt",
+    "_PendingResumeChoices",
     "_PromptInput",
     "activity_module",
     "app_module",
