@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 import dateparser
+import httpx
 from acp import RequestError
 from telegram import (
     Bot,
@@ -25,7 +26,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatType, ParseMode
-from telegram.error import TelegramError
+from telegram.error import NetworkError, TelegramError, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -185,6 +186,17 @@ class TelegramBridge:
     async def on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Log errors that escape every handler so they never pass silently."""
         del update
+        if isinstance(
+            context.error,
+            (
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                NetworkError,
+                TimedOut,
+            ),
+        ):
+            logger.warning("Telegram network glitch (handled): %s", context.error)
+            return
         logger.error("Unhandled error in Telegram handler", exc_info=context.error)
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

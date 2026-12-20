@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import httpx
+from telegram.error import NetworkError, TimedOut
+
 from telegram_acp_bot.scheduled_tasks import MAX_TASK_TEXT_LENGTH, ScheduledTaskStore
 from telegram_acp_bot.scheduled_tasks.models import RUN_AT_PAST_TOLERANCE
 from telegram_acp_bot.telegram.bridge import TelegramBridge
@@ -2191,6 +2194,29 @@ async def test_on_error_logs_the_error(mocker):
 
     log_error.assert_called_once()
     assert log_error.call_args.kwargs["exc_info"] is error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ReadTimeout("The read operation timed out"),
+        httpx.ConnectTimeout("Connection timed out"),
+        httpx.ConnectError("Failed to connect"),
+        NetworkError("Telegram network error"),
+        TimedOut(),
+    ],
+)
+async def test_on_error_handles_network_glitches_as_warning(mocker, error):
+    bridge = make_bridge()
+    log_warning = mocker.patch("telegram_acp_bot.telegram.bridge.logger.warning")
+    log_error = mocker.patch("telegram_acp_bot.telegram.bridge.logger.error")
+    context = make_context()
+    context.error = error
+
+    await bridge.on_error(None, context)
+
+    log_warning.assert_called_once_with("Telegram network glitch (handled): %s", error)
+    log_error.assert_not_called()
 
 
 async def test_run_polling(monkeypatch):
