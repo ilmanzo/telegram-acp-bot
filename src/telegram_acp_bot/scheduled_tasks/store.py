@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 from uuid import uuid4
 
 from telegram_acp_bot.scheduled_tasks.models import ScheduledTask, ScheduledTaskMode, ScheduledTaskStatus
@@ -16,6 +16,16 @@ from telegram_acp_bot.scheduled_tasks.models import ScheduledTask, ScheduledTask
 SQLITE_FILE_MODE = 0o600
 TIMESTAMP_TIMEZONE_REQUIRED_ERROR = "timestamp must include an explicit timezone offset"
 TIMESTAMP_AWARE_REQUIRED_ERROR = "timestamp must be timezone-aware"
+MAX_TASK_ATTEMPTS = 3
+"""Maximum number of times a task may be started before an interruption marks it `failed`."""
+SCHEMA_VERSION = 1
+
+
+class RecoveryResult(NamedTuple):
+    """Outcome of requeueing interrupted `running` tasks."""
+
+    requeued: int
+    failed: int
 
 
 def default_scheduled_tasks_db_path() -> Path:
@@ -95,8 +105,25 @@ class ScheduledTaskStore:
                 ON scheduled_tasks (status, run_at)
                 """
             )
+            self._migrate(connection)
         if self._path.exists():
             os.chmod(self._path, SQLITE_FILE_MODE)
+
+    @staticmethod
+    def _migrate(connection: sqlite3.Connection) -> None:
+        """Apply one-off data migrations, guarded by `PRAGMA user_version`.
+
+        Version 1: `attempt_count` used to also count deferrals, so it is meaningless for rows written by older
+        versions. Pending rows restart at 0 and a row left `running` counts as its single in-flight attempt.
+        """
+
+        connection.execute("BEGIN IMMEDIATE")
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if version < 1:
+            connection.execute("UPDATE scheduled_tasks SET attempt_count = 0 WHERE status = 'pending'")
+            connection.execute("UPDATE scheduled_tasks SET attempt_count = 1 WHERE status = 'running'")
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        connection.commit()
 
     def create_task(  # noqa: PLR0913
         self,
@@ -288,7 +315,11 @@ class ScheduledTaskStore:
         return updated_rows
 
     def release_task(self, task_id: str) -> None:
-        """Return a claimed task back to `pending`."""
+        """Return a claimed task to `pending` without counting the attempt.
+
+        For tasks that were claimed but deliberately not run (for example the chat was busy). Use
+        {py:meth}`requeue_interrupted_task` when the task may have started executing.
+        """
 
         now = format_utc_timestamp(utc_now())
         with self._connect() as connection:
@@ -296,10 +327,11 @@ class ScheduledTaskStore:
                 """
                 UPDATE scheduled_tasks
                 SET status = 'pending',
+                    attempt_count = MAX(attempt_count - 1, 0),
                     claimed_at = NULL,
                     started_at = NULL,
                     updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'running'
                 """,
                 (now, task_id),
             )
@@ -338,23 +370,49 @@ class ScheduledTaskStore:
                 (now, now, error, task_id),
             )
 
-    def recover_running_tasks(self) -> int:
-        """Move stale `running` tasks back to `pending` after restart."""
+    def requeue_interrupted_task(self, task_id: str) -> RecoveryResult:
+        """Requeue one `running` task that may have started, or fail it once the attempt cap is reached."""
 
-        now = format_utc_timestamp(utc_now())
         with self._connect() as connection:
-            cursor = connection.execute(
-                """
-                UPDATE scheduled_tasks
-                SET status = 'pending',
-                    claimed_at = NULL,
-                    started_at = NULL,
-                    updated_at = ?
-                WHERE status = 'running'
-                """,
-                (now,),
-            )
-        return cursor.rowcount
+            return self._requeue_interrupted(connection, task_id=task_id)
+
+    def recover_running_tasks(self) -> RecoveryResult:
+        """Requeue stale `running` tasks after a restart, failing those that reached the attempt cap."""
+
+        with self._connect() as connection:
+            return self._requeue_interrupted(connection, task_id=None)
+
+    @staticmethod
+    def _requeue_interrupted(connection: sqlite3.Connection, *, task_id: str | None) -> RecoveryResult:
+        now = format_utc_timestamp(utc_now())
+        scope = "" if task_id is None else "AND id = ?"
+        scope_params = () if task_id is None else (task_id,)
+        connection.execute("BEGIN IMMEDIATE")
+        failed = connection.execute(
+            f"""
+            UPDATE scheduled_tasks
+            SET status = 'failed',
+                finished_at = ?,
+                updated_at = ?,
+                last_error = 'interrupted before completing on ' || attempt_count
+                             || ' attempt(s); giving up (limit ' || ? || ')'
+            WHERE status = 'running' AND attempt_count >= ? {scope}
+            """,
+            (now, now, MAX_TASK_ATTEMPTS, MAX_TASK_ATTEMPTS, *scope_params),
+        ).rowcount
+        requeued = connection.execute(
+            f"""
+            UPDATE scheduled_tasks
+            SET status = 'pending',
+                claimed_at = NULL,
+                started_at = NULL,
+                updated_at = ?
+            WHERE status = 'running' {scope}
+            """,
+            (now, *scope_params),
+        ).rowcount
+        connection.commit()
+        return RecoveryResult(requeued=requeued, failed=failed)
 
     def bind_unanchored_tasks(
         self,

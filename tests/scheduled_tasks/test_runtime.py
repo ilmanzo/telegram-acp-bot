@@ -26,7 +26,7 @@ from telegram_acp_bot.scheduled_tasks import (
     ScheduledTaskStore,
 )
 from telegram_acp_bot.scheduled_tasks.models import ScheduledTaskMode
-from telegram_acp_bot.scheduled_tasks.store import default_scheduled_tasks_db_path, format_utc_timestamp
+from telegram_acp_bot.scheduled_tasks.store import RecoveryResult, default_scheduled_tasks_db_path, format_utc_timestamp
 from telegram_acp_bot.telegram import app as app_module
 from telegram_acp_bot.telegram import bot as bot_module
 from telegram_acp_bot.telegram.app import build_application
@@ -319,7 +319,7 @@ async def test_store_recovers_running_tasks_after_restart(tmp_path: Path):
     recovered = store.recover_running_tasks()
     restored = store.get_task(task.id)
 
-    assert recovered == 1
+    assert recovered == RecoveryResult(requeued=1, failed=0)
     assert restored is not None
     assert restored.status == "pending"
     assert restored.claimed_at is None

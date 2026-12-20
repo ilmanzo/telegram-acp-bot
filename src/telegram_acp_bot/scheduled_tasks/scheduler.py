@@ -54,8 +54,13 @@ class ScheduledTaskScheduler:
 
         await asyncio.to_thread(self._store.initialize)
         recovered = await asyncio.to_thread(self._store.recover_running_tasks)
-        if recovered:
-            logger.info("Recovered %s scheduled task(s) left in running state", recovered)
+        if recovered.requeued:
+            logger.info("Recovered %s scheduled task(s) left in running state", recovered.requeued)
+        if recovered.failed:
+            logger.warning(
+                "Gave up on %s scheduled task(s) interrupted too many times; see last_error in the database",
+                recovered.failed,
+            )
         if self._loop_task is None or self._loop_task.done():
             self._loop_task = asyncio.create_task(self._run_loop())
 
@@ -90,6 +95,13 @@ class ScheduledTaskScheduler:
     async def _run_claimed_task(self, task: ScheduledTask) -> None:
         try:
             await self._runner.run(task)
+        except asyncio.CancelledError:
+            # Shutdown interrupted a run that may have started: keep the attempt counted, so it is retried after
+            # restart until the attempt cap fails it.
+            result = await asyncio.to_thread(self._store.requeue_interrupted_task, task.id)
+            if result.failed:
+                logger.warning("Gave up on scheduled task %s interrupted too many times", task.id)
+            raise
         except ScheduledTaskDeferredError:
             await asyncio.to_thread(self._store.release_task, task.id)
         except ScheduledTaskExecutionError as exc:

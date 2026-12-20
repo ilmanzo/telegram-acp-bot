@@ -110,6 +110,18 @@ Natural-language parsing uses English and Spanish by default, and can be restric
 
 The `/schedule` command sets the command message itself as the anchor, so the scheduled reply will appear directly in that thread. Session behavior and failure reporting follow the same rules as agent-driven scheduling.
 
+## Restarts, Crashes And Retries
+
+Tasks are delivered at least once. A task is never dropped because the bot stopped, but it can run again if the bot stopped while it was running.
+
+- **Chat busy.** If the chat is busy with another prompt when the task is due, the task goes back to `pending` and is tried again on the next poll. This does not count as an attempt.
+- **Graceful shutdown** (for example `/restart`). A task that was running is put back to `pending` and runs again after the bot starts. This counts as an attempt.
+- **Crash or kill.** A task left `running` is put back to `pending` when the scheduler starts. This counts as an attempt too.
+
+Each task may be started at most 3 times (`MAX_TASK_ATTEMPTS` in `telegram_acp_bot.scheduled_tasks.store`). If a task is interrupted after its third start, it is marked `failed` with an `interrupted before completing ... giving up` message in `last_error`, and a warning is logged. This stops a task that crashes the bot from looping forever. The user is not notified in Telegram in this case, because failed tasks are not listed by `/scheduled`.
+
+The SQLite schema carries a `PRAGMA user_version`. When an older database is opened, `initialize()` resets the attempt counters once: `pending` rows to 0, and rows left `running` to 1.
+
 ## Inspecting And Cancelling Scheduled Work
 
 The scheduling flow is conversational, but it is still useful to inspect what is queued. For that reason, the bot exposes a Telegram-side command:
