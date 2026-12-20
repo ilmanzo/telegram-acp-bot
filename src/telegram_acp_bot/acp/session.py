@@ -13,6 +13,7 @@ from acp.schema import PermissionOption, RequestPermissionResponse
 from telegram_acp_bot.acp.models import PermissionMode
 
 if TYPE_CHECKING:
+    from telegram_acp_bot.acp.bounded_reader import BoundedLineReader
     from telegram_acp_bot.acp.client import _AcpClient
     from telegram_acp_bot.acp.protocols import ProcessLike
 
@@ -24,6 +25,7 @@ class _LiveSession:
     process: ProcessLike
     connection: ClientSideConnection
     client: _AcpClient
+    output_reader: BoundedLineReader | None = None
     supports_load_session: bool = False
     supports_session_list: bool = False
     permission_mode: PermissionMode = "deny"

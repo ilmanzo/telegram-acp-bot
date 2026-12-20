@@ -58,7 +58,6 @@ from telegram_acp_bot.mcp.state import (
 pytestmark = pytest.mark.asyncio
 
 EXPECTED_CAPTURED_FILES = 2
-ACP_STDIO_LIMIT_ERROR = "Separator is found, but chunk is longer than limit"
 
 
 def make_client() -> _AcpClient:
@@ -78,12 +77,13 @@ class FakeProcess:
         self,
         *,
         with_pipes: bool = True,
+        stdout: object | None = None,
         pid: int | None = None,
         raise_on_terminate: bool = False,
         raise_on_kill: bool = False,
     ) -> None:
         self.stdin = object() if with_pipes else None
-        self.stdout = object() if with_pipes else None
+        self.stdout = (stdout if stdout is not None else object()) if with_pipes else None
         self.returncode: int | None = None
         self.terminated = False
         self.killed = False
@@ -128,6 +128,10 @@ class FakeConnection:
         self._session_id = session_id
         self.new_session_mcp_servers: list | None = None
         self.load_session_mcp_servers: list | None = None
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
 
     async def initialize(self, **kwargs):
         self.initialized = True
@@ -190,15 +194,55 @@ class FileResourceConnection(FakeConnection):
 
 
 class OversizeLineConnection(FakeConnection):
+    """Reads the bounded agent stdout; `fail_as` mimics how acp versions surface a read error."""
+
+    reader: object | None = None
+    fail_as: type[Exception] | None = None
+
     async def prompt(self, *, session_id: str, prompt: list) -> SimpleNamespace:
         del session_id, prompt
-        raise ValueError(ACP_STDIO_LIMIT_ERROR)
+        assert self.reader is not None
+        try:
+            await self.reader.readline()  # ty: ignore[missing-attribute]
+        except ValueError as exc:
+            if self.fail_as is None:
+                raise
+            raise self.fail_as("closed") from exc
+        raise ConnectionError("closed")
 
 
 class GenericValueErrorConnection(FakeConnection):
     async def prompt(self, *, session_id: str, prompt: list) -> SimpleNamespace:
         del session_id, prompt
         raise ValueError("unexpected")
+
+
+class FailingInitializeConnection(FakeConnection):
+    async def initialize(self, **kwargs):
+        del kwargs
+        raise ConnectionError("crashed")
+
+
+class FailingNewSessionConnection(FakeConnection):
+    async def new_session(self, *, cwd: str, mcp_servers: list) -> SimpleNamespace:
+        del cwd, mcp_servers
+        raise RequestError(-32603, "boom")
+
+
+class FailingLoadSessionConnection(FakeConnection):
+    async def load_session(self, *, cwd: str, session_id: str, mcp_servers: list) -> SimpleNamespace:
+        del cwd, session_id, mcp_servers
+        raise RequestError(-32002, "unknown")
+
+
+class FailingCloseConnection(FakeConnection):
+    async def close(self) -> None:
+        raise RuntimeError("failed")
+
+
+class HangingCloseConnection(FakeConnection):
+    async def close(self) -> None:
+        await asyncio.sleep(10)
 
 
 class HangingInitializeConnection(FakeConnection):
@@ -229,7 +273,6 @@ class NoSessionCapabilitiesConnection(FakeConnection):
 
 
 __all__ = [
-    "ACP_STDIO_LIMIT_ERROR",
     "EXPECTED_CAPTURED_FILES",
     "LOG_TEXT_PREVIEW_MAX_CHARS",
     "AcpAgentService",
@@ -243,11 +286,16 @@ __all__ = [
     "BlobResourceContents",
     "DeniedOutcome",
     "EmbeddedResourceContentBlock",
+    "FailingCloseConnection",
+    "FailingInitializeConnection",
+    "FailingLoadSessionConnection",
+    "FailingNewSessionConnection",
     "FakeConnection",
     "FakeProcess",
     "FilePayload",
     "FileResourceConnection",
     "GenericValueErrorConnection",
+    "HangingCloseConnection",
     "HangingInitializeConnection",
     "HangingLoadSessionConnection",
     "HangingNewSessionConnection",

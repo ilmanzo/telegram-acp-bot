@@ -7,6 +7,7 @@ import os
 import signal
 
 from tests.acp.support import *
+from telegram_acp_bot.acp.bounded_reader import BoundedLineReader
 
 PROMPT_MESSAGE_ID = 42
 
@@ -157,7 +158,7 @@ async def test_new_session_and_prompt(tmp_path: Path):
 
     def fake_connect(client, input_stream, output_stream):
         assert input_stream is process.stdin
-        assert output_stream is process.stdout
+        assert isinstance(output_stream, BoundedLineReader)
         connection.client = client
         return connection
 
@@ -552,23 +553,57 @@ async def test_prompt_without_active_session_returns_none():
     assert reply is None
 
 
-async def test_prompt_wraps_stdio_limit_error(tmp_path: Path) -> None:
-    process = FakeProcess()
+@pytest.mark.parametrize("fail_as", [None, ConnectionError])
+async def test_prompt_wraps_stdio_limit_error(tmp_path: Path, fail_as) -> None:
+    stdout = asyncio.StreamReader(limit=16)
+    stdout.feed_data(b"x" * 100 + b"\n")
+    stdout.feed_eof()
+    process = FakeProcess(stdout=stdout)
     connection = OversizeLineConnection(session_id="limit-session")
+    connection.fail_as = fail_as
 
     async def fake_spawn(program: str, *args: str, **kwargs):
         del program, args, kwargs
         return process
 
     def fake_connect(client, input_stream, output_stream):
-        del input_stream, output_stream
+        del input_stream
         connection.client = client
+        connection.reader = output_stream
         return connection
 
-    service = AcpAgentService(SessionRegistry(), program="agent", args=[], spawner=fake_spawn, connector=fake_connect)
+    service = AcpAgentService(
+        SessionRegistry(), program="agent", args=[], stdio_limit=16, spawner=fake_spawn, connector=fake_connect
+    )
     await service.new_session(chat_id=1, workspace=tmp_path)
-    with pytest.raises(AgentOutputLimitExceededError):
+    with pytest.raises(AgentOutputLimitExceededError) as excinfo:
         await service.prompt(chat_id=1, text="oversize")
+    assert isinstance(excinfo.value.__cause__, fail_as or ValueError)
+
+
+async def test_prompt_keeps_connection_error_when_no_overflow(tmp_path: Path) -> None:
+    stdout = asyncio.StreamReader(limit=16)
+    stdout.feed_data(b"ok\n")
+    stdout.feed_eof()
+    process = FakeProcess(stdout=stdout)
+    connection = OversizeLineConnection(session_id="closed-session")
+
+    async def fake_spawn(program: str, *args: str, **kwargs):
+        del program, args, kwargs
+        return process
+
+    def fake_connect(client, input_stream, output_stream):
+        del input_stream
+        connection.client = client
+        connection.reader = output_stream
+        return connection
+
+    service = AcpAgentService(
+        SessionRegistry(), program="agent", args=[], stdio_limit=16, spawner=fake_spawn, connector=fake_connect
+    )
+    await service.new_session(chat_id=1, workspace=tmp_path)
+    with pytest.raises(ConnectionError):
+        await service.prompt(chat_id=1, text="not oversize")
 
 
 async def test_prompt_reraises_unrelated_value_error(tmp_path: Path) -> None:
@@ -1273,7 +1308,7 @@ async def test_shutdown_kills_process_group_on_posix(monkeypatch):
 
     await service._shutdown(process)
 
-    assert killed_groups == [(1234, signal.SIGTERM)]
+    assert killed_groups == [(1234, signal.SIGTERM), (1234, signal.SIGKILL)]
     assert not process.terminated
 
 

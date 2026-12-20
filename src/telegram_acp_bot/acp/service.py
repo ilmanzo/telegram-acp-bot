@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import asyncio.subprocess as aio_subprocess
 import base64
+import contextlib
 import errno
 import logging
 import mimetypes
 import os
 import signal
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
 from typing import cast
 from urllib.parse import unquote, urlparse
@@ -33,6 +34,7 @@ from acp.schema import (
     ToolCall,
 )
 
+from telegram_acp_bot.acp.bounded_reader import BoundedLineReader
 from telegram_acp_bot.acp.client import _AcpClient
 from telegram_acp_bot.acp.models import (
     AgentActivityBlock,
@@ -76,6 +78,14 @@ PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 3
 
 def _is_missing_process_error(exc: OSError) -> bool:
     return isinstance(exc, ProcessLookupError) or exc.errno == errno.ESRCH
+
+
+def _killpg_if_present(pgid: int, sig: signal.Signals) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except OSError as exc:
+        if not _is_missing_process_error(exc):
+            raise
 
 
 def _terminate_process(process: ProcessLike) -> None:
@@ -144,34 +154,33 @@ class AcpAgentService:
 
         existing = self._live_by_chat.pop(chat_id, None)
         if existing is not None:
-            await self._shutdown(existing.process)
+            await self._shutdown(existing.process, existing.connection)
             await self._drop_channel_session_mapping(session_id=existing.acp_session_id)
             self._chat_by_session.pop(existing.acp_session_id, None)
 
-        process, connection, client, capabilities = await self._start_initialized_connection(chat_id=chat_id)
-        try:
+        process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
+            chat_id=chat_id
+        )
+        async with self._shutdown_on_error(process, connection):
             logger.debug("Requesting ACP new_session for chat_id=%s", chat_id)
             session = await asyncio.wait_for(
                 connection.new_session(cwd=str(workspace), mcp_servers=list(self._mcp_servers)),
                 timeout=self._connect_timeout,
             )
-        except TimeoutError as exc:
-            await self._shutdown(process)
-            raise AcpHandshakeTimeoutError(self._connect_timeout) from exc
-
-        self._registry.create_or_replace(chat_id=chat_id, workspace=workspace, session_id=session.session_id)
-        await self._save_channel_session_mapping(chat_id=chat_id, session_id=session.session_id)
-        self._live_by_chat[chat_id] = _LiveSession(
-            acp_session_id=session.session_id,
-            workspace=workspace,
-            process=process,
-            connection=connection,
-            client=client,
-            supports_load_session=self._supports_load_session(capabilities),
-            supports_session_list=self._supports_session_list(capabilities),
-            permission_mode=self._default_permission_mode,
-        )
-        self._chat_by_session[session.session_id] = chat_id
+            self._registry.create_or_replace(chat_id=chat_id, workspace=workspace, session_id=session.session_id)
+            await self._save_channel_session_mapping(chat_id=chat_id, session_id=session.session_id)
+            self._live_by_chat[chat_id] = _LiveSession(
+                acp_session_id=session.session_id,
+                workspace=workspace,
+                process=process,
+                connection=connection,
+                client=client,
+                output_reader=output_reader,
+                supports_load_session=self._supports_load_session(capabilities),
+                supports_session_list=self._supports_session_list(capabilities),
+                permission_mode=self._default_permission_mode,
+            )
+            self._chat_by_session[session.session_id] = chat_id
         with bind_log_context(chat_id=chat_id, session_id=session.session_id):
             logger.info("ACP session started for chat_id=%s session_id=%s", chat_id, session.session_id)
         return session.session_id
@@ -186,15 +195,16 @@ class AcpAgentService:
 
         existing = self._live_by_chat.pop(chat_id, None)
         if existing is not None:
-            await self._shutdown(existing.process)
+            await self._shutdown(existing.process, existing.connection)
             await self._drop_channel_session_mapping(session_id=existing.acp_session_id)
             self._chat_by_session.pop(existing.acp_session_id, None)
 
-        process, connection, client, capabilities = await self._start_initialized_connection(chat_id=chat_id)
-        if not self._supports_load_session(capabilities):
-            await self._shutdown(process)
-            raise SessionLoadNotSupportedError()
-        try:
+        process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
+            chat_id=chat_id
+        )
+        async with self._shutdown_on_error(process, connection):
+            if not self._supports_load_session(capabilities):
+                raise SessionLoadNotSupportedError()
             await asyncio.wait_for(
                 connection.load_session(
                     cwd=str(workspace),
@@ -203,23 +213,20 @@ class AcpAgentService:
                 ),
                 timeout=self._connect_timeout,
             )
-        except TimeoutError as exc:
-            await self._shutdown(process)
-            raise AcpHandshakeTimeoutError(self._connect_timeout) from exc
-
-        self._registry.create_or_replace(chat_id=chat_id, workspace=workspace, session_id=session_id)
-        await self._save_channel_session_mapping(chat_id=chat_id, session_id=session_id)
-        self._live_by_chat[chat_id] = _LiveSession(
-            acp_session_id=session_id,
-            workspace=workspace,
-            process=process,
-            connection=connection,
-            client=client,
-            supports_load_session=self._supports_load_session(capabilities),
-            supports_session_list=self._supports_session_list(capabilities),
-            permission_mode=self._default_permission_mode,
-        )
-        self._chat_by_session[session_id] = chat_id
+            self._registry.create_or_replace(chat_id=chat_id, workspace=workspace, session_id=session_id)
+            await self._save_channel_session_mapping(chat_id=chat_id, session_id=session_id)
+            self._live_by_chat[chat_id] = _LiveSession(
+                acp_session_id=session_id,
+                workspace=workspace,
+                process=process,
+                connection=connection,
+                client=client,
+                output_reader=output_reader,
+                supports_load_session=self._supports_load_session(capabilities),
+                supports_session_list=self._supports_session_list(capabilities),
+                permission_mode=self._default_permission_mode,
+            )
+            self._chat_by_session[session_id] = chat_id
         with bind_log_context(chat_id=chat_id, session_id=session_id):
             logger.info("ACP session loaded for chat_id=%s session_id=%s", chat_id, session_id)
         return session_id
@@ -240,13 +247,13 @@ class AcpAgentService:
                 workspace=normalized_workspace,
             )
 
-        process, connection, _client, capabilities = await self._start_initialized_connection(chat_id=chat_id)
+        process, connection, _client, _reader, capabilities = await self._start_initialized_connection(chat_id=chat_id)
         try:
             if not self._supports_session_list(capabilities):
                 return None
             return await self._list_sessions_from_connection(connection=connection, workspace=normalized_workspace)
         finally:
-            await self._shutdown(process)
+            await self._shutdown(process, connection)
 
     async def prompt(
         self,
@@ -291,8 +298,8 @@ class AcpAgentService:
                 try:
                     try:
                         await live.connection.prompt(session_id=live.acp_session_id, prompt=prompt_blocks)
-                    except ValueError as exc:
-                        if "chunk is longer than limit" in str(exc):
+                    except Exception as exc:
+                        if live.output_reader is not None and live.output_reader.overflowed:
                             raise AgentOutputLimitExceededError from exc
                         raise
                     response = await live.client.finish_capture(live.acp_session_id)
@@ -341,7 +348,7 @@ class AcpAgentService:
             if not pending.future.done():
                 pending.future.set_result(RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled")))
 
-        await self._shutdown(live.process)
+        await self._shutdown(live.process, live.connection)
         self._registry.clear(chat_id)
         self._chat_by_session.pop(live.acp_session_id, None)
         await self._drop_channel_session_mapping(session_id=live.acp_session_id)
@@ -430,45 +437,96 @@ class AcpAgentService:
         pending.future.set_result(response)
         return True
 
-    async def _shutdown(self, process: ProcessLike) -> None:
+    @contextlib.asynccontextmanager
+    async def _shutdown_on_error(
+        self,
+        process: ProcessLike,
+        connection: ClientSideConnection | None = None,
+    ) -> AsyncGenerator[None]:
+        """Tear down the agent if the wrapped startup step fails, then re-raise.
+
+        Timeouts become {py:class}`AcpHandshakeTimeoutError`; any other failure (including
+        cancellation) propagates unchanged after cleanup.
+        """
+        try:
+            yield
+        except TimeoutError as exc:
+            await self._shutdown(process, connection)
+            raise AcpHandshakeTimeoutError(self._connect_timeout) from exc
+        except BaseException:
+            await self._shutdown(process, connection)
+            raise
+
+    async def _shutdown(self, process: ProcessLike, connection: ClientSideConnection | None = None) -> None:
+        """Close the ACP connection and stop the agent's whole process group.
+
+        The agent is spawned with `start_new_session=True`, so its process group id equals its pid.
+        The group is signalled even when the leader is already gone, because children (MCP servers)
+        can outlive it. Termination always ends with SIGKILL for the group.
+
+        PID reuse: the kernel never hands out a pid that is still used as a process group id, so
+        while any child survives, `killpg(pid)` can only hit our own group. If the group is empty
+        and the leader was reaped, `killpg` normally fails with `ESRCH`; the residual risk is an
+        unrelated process that reused the pid *and* became a group leader. It is limited to
+        agents that died on their own earlier, since the SIGKILL below follows the leader's reaping
+        by milliseconds.
+        """
+        if connection is not None:
+            await self._close_connection(connection)
+
+        if process.returncode is None:
+            self._signal_group(process, force=False)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
+
+        self._signal_group(process, force=True)
         if process.returncode is not None:
             return
-
-        pid: int | None = getattr(process, "pid", None)
-        killpg = getattr(os, "killpg", None)
-        if killpg is not None and pid is not None:
-            try:
-                killpg(os.getpgid(pid), signal.SIGTERM)
-            except OSError as exc:
-                if not _is_missing_process_error(exc):
-                    _terminate_process(process)
-        else:
-            _terminate_process(process)
         try:
             await asyncio.wait_for(process.wait(), timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
         except TimeoutError:
-            if killpg is not None and pid is not None:
-                try:
-                    killpg(os.getpgid(pid), signal.SIGKILL)
-                except OSError as exc:
-                    if not _is_missing_process_error(exc):
-                        _kill_process(process)
-            else:
-                _kill_process(process)
+            logger.warning(
+                "ACP process did not exit after SIGKILL fallback within %ss: pid=%s",
+                PROCESS_SHUTDOWN_TIMEOUT_SECONDS,
+                getattr(process, "pid", None),
+            )
+
+    @staticmethod
+    async def _close_connection(connection: ClientSideConnection) -> None:
+        try:
+            await asyncio.wait_for(connection.close(), timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
+        except Exception:
+            logger.debug("Ignoring error while closing ACP connection", exc_info=True)
+
+    @staticmethod
+    def _signal_group(process: ProcessLike, *, force: bool) -> None:
+        """Send SIGTERM (or SIGKILL if `force`) to the agent's process group.
+
+        Falls back to signalling only the process when the group cannot be signalled
+        (or on platforms without process groups).
+        """
+        pid: int | None = getattr(process, "pid", None)
+        if hasattr(os, "killpg") and pid is not None:
             try:
-                await asyncio.wait_for(process.wait(), timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
-            except TimeoutError:
-                logger.warning(
-                    "ACP process did not exit after SIGKILL fallback within %ss: pid=%s",
-                    PROCESS_SHUTDOWN_TIMEOUT_SECONDS,
-                    pid,
-                )
+                _killpg_if_present(pid, signal.SIGKILL if force else signal.SIGTERM)
+            except OSError:
+                if process.returncode is not None:
+                    logger.warning("Could not signal ACP process group: pid=%s force=%s", pid, force, exc_info=True)
+                    return
+            else:
+                return
+        if process.returncode is not None:
+            return
+        if force:
+            _kill_process(process)
+        else:
+            _terminate_process(process)
 
     async def _start_initialized_connection(
         self,
         *,
         chat_id: int,
-    ) -> tuple[ProcessLike, ClientSideConnection, _AcpClient, AgentCapabilities]:
+    ) -> tuple[ProcessLike, ClientSideConnection, _AcpClient, BoundedLineReader, AgentCapabilities]:
         process = await self._spawner(
             self._program,
             *self._args,
@@ -479,16 +537,17 @@ class AcpAgentService:
         )
         with bind_log_context(chat_id=chat_id):
             logger.debug("Spawned ACP process for chat_id=%s pid=%s", chat_id, getattr(process, "pid", "unknown"))
-        if process.stdin is None or process.stdout is None:
-            raise RuntimeError
-
-        client = _AcpClient(
-            permission_decider=self._decide_permission,
-            event_reporter=self._report_permission_event,
-            activity_reporter=self._forward_activity_event,
-        )
-        connection = self._connector(client, process.stdin, process.stdout)
-        try:
+        async with self._shutdown_on_error(process):
+            if process.stdin is None or process.stdout is None:
+                raise RuntimeError
+            client = _AcpClient(
+                permission_decider=self._decide_permission,
+                event_reporter=self._report_permission_event,
+                activity_reporter=self._forward_activity_event,
+            )
+            output_reader = BoundedLineReader(process.stdout, self._stdio_limit)
+            connection = self._connector(client, process.stdin, output_reader)
+        async with self._shutdown_on_error(process, connection):
             with bind_log_context(chat_id=chat_id):
                 logger.debug("Initializing ACP connection for chat_id=%s", chat_id)
             initialized = await asyncio.wait_for(
@@ -503,15 +562,12 @@ class AcpAgentService:
                 ),
                 timeout=self._connect_timeout,
             )
-        except TimeoutError as exc:
-            await self._shutdown(process)
-            raise AcpHandshakeTimeoutError(self._connect_timeout) from exc
         capabilities = (
             initialized.agent_capabilities
             if initialized is not None and hasattr(initialized, "agent_capabilities")
             else AgentCapabilities()
         )
-        return process, connection, client, capabilities
+        return process, connection, client, output_reader, capabilities
 
     async def _list_sessions_from_connection(
         self,

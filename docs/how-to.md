@@ -82,6 +82,10 @@ Stop current session process:
 /stop
 ```
 
+The bot closes the ACP connection and stops the agent and every process it started (for example MCP servers),
+even if they ignore `SIGTERM`.
+The same cleanup runs when starting or resuming a session fails.
+
 Clear current session:
 
 ```text

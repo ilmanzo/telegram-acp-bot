@@ -98,7 +98,9 @@ ACP_PERMISSION_EVENT_OUTPUT
   Allowed values: `stdout`, `off`.
 
 ACP_STDIO_LIMIT
-  Asyncio stdio reader limit in bytes for ACP transport.
+  Maximum size in bytes of a single JSON line the agent may write to stdout.
+  The bot enforces it itself, whatever `agent-client-protocol` version is installed.
+  A longer line closes the ACP connection and the prompt fails with an "Agent output exceeded ACP stdio limit" message.
   Increase this if the agent emits very large JSON lines.
 
 ACP_CONNECT_TIMEOUT
