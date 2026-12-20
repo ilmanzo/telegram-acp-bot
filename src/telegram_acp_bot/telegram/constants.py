@@ -43,7 +43,8 @@ BOT_COMMANDS: tuple[tuple[str, str], ...] = (
     ("status", "Show agent runtime status (PID, memory, queue)"),
     ("cancel", "Cancel the current agent operation"),
     ("stop", "Stop the current session"),
-    ("clear", "Clear the current session"),
+    ("clear", "Clear agent context without restarting session"),
+    ("reset", "Clear agent context without restarting session"),
     ("restart", "Restart the bot [N [workspace]]"),
     ("help", "Show available commands"),
 )

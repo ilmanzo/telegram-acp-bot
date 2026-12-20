@@ -1956,9 +1956,11 @@ async def test_cancel_stop_clear_without_session():
     await bridge.cancel(update, context)
     await bridge.stop(update, context)
     await bridge.clear(update, context)
+    await bridge.reset(update, context)
 
     assert update.message is not None
     assert update.message.replies == [
+        "No active session. Use /new first.",
         "No active session. Use /new first.",
         "No active session. Use /new first.",
         "No active session. Use /new first.",
@@ -2008,7 +2010,22 @@ async def test_clear_with_session():
 
     assert update.message is not None
     assert "Session started:" in update.message.replies[0]
-    assert update.message.replies[1] == "Cleared current session."
+    assert update.message.replies[1] == "Cleared agent context in .."
+
+    # Session is still active after clear
+    await bridge.reset(update, make_context())
+    assert update.message.replies[2] == "Cleared agent context in .."
+
+
+async def test_clear_and_reset_when_workspace_is_none(mocker):
+    bridge = make_bridge()
+    update = make_update()
+
+    await bridge.new_session(update, make_context())
+    mocker.patch.object(bridge._agent_service, "get_workspace", return_value=None)
+    await bridge.clear(update, make_context())
+    assert update.message is not None
+    assert update.message.replies[-1] == "Cleared agent context."
 
 
 async def test_on_text_ignores_empty_message():

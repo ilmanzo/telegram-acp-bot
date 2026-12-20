@@ -802,8 +802,12 @@ async def test_cancel_and_stop_lifecycle(tmp_path: Path):
     assert await service.cancel(key=ConversationKey(7))
     assert connection.prompt_calls[-1] == "cancel:s1"
     assert await service.clear(key=ConversationKey(7))
+    assert await service.reset(key=ConversationKey(7))
+    assert await service.stop(key=ConversationKey(7))
     assert not await service.stop(key=ConversationKey(7))
     assert not await service.cancel(key=ConversationKey(7))
+    assert not await service.clear(key=ConversationKey(7))
+    assert not await service.reset(key=ConversationKey(7))
 
 
 async def test_permission_policy_session_and_next_prompt(tmp_path: Path):

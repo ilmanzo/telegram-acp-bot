@@ -438,7 +438,39 @@ class AcpAgentService:
                 await self._discard_live(key, live)
 
     async def clear(self, *, key: ConversationKey) -> bool:
-        return await self.stop(key=key)
+        async with self._key_locks[key]:
+            live = self._live_by_key.get(key)
+            if live is None:
+                return False
+            workspace = live.workspace
+            permission_mode = live.permission_mode
+
+            process, connection, client, output_reader, capabilities = await self._start_initialized_connection(key=key)
+            async with self._shutdown_on_error(process, connection):
+                logger.debug("Requesting ACP new_session to clear context for key=%s", key)
+                session = await asyncio.wait_for(
+                    connection.new_session(cwd=str(workspace), mcp_servers=list(self._mcp_servers)),
+                    timeout=self._connect_timeout,
+                )
+                new_live = self._build_live_session(
+                    session_id=session.session_id,
+                    workspace=workspace,
+                    process=process,
+                    connection=connection,
+                    client=client,
+                    output_reader=output_reader,
+                    capabilities=capabilities,
+                )
+                new_live.permission_mode = permission_mode
+                previous = await self._install_session(key=key, live=new_live)
+            if previous is not None:
+                await self._retire_session(previous, replaced_by=session.session_id)
+        with bind_log_context(key=key, session_id=session.session_id):
+            logger.info("ACP context cleared for key=%s session_id=%s", key, session.session_id)
+        return True
+
+    async def reset(self, *, key: ConversationKey) -> bool:
+        return await self.clear(key=key)
 
     def get_session_status(self, *, key: ConversationKey) -> SessionStatus | None:
         """Return a runtime snapshot of the conversation's live session, or `None` without one."""

@@ -103,7 +103,10 @@ class EchoAgentService:
         return True
 
     async def clear(self, *, key: ConversationKey) -> bool:
-        return await self.stop(key=key)
+        return self._registry.get(key) is not None
+
+    async def reset(self, *, key: ConversationKey) -> bool:
+        return await self.clear(key=key)
 
     def get_session_status(self, *, key: ConversationKey) -> SessionStatus | None:
         session = self._registry.get(key)

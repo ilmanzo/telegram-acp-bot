@@ -171,6 +171,7 @@ class TelegramBridge:
         app.add_handler(CommandHandler("cancel", self.cancel))
         app.add_handler(CommandHandler("stop", self.stop))
         app.add_handler(CommandHandler("clear", self.clear))
+        app.add_handler(CommandHandler("reset", self.reset))
         app.add_handler(CommandHandler("restart", self.restart))
         app.add_handler(CallbackQueryHandler(self.on_permission_callback, pattern=r"^perm\|"))
         app.add_handler(CallbackQueryHandler(self.on_resume_callback, pattern=r"^resume\|"))
@@ -216,7 +217,7 @@ class TelegramBridge:
             update,
             "Commands: /new [workspace], /resume [N|workspace], /ws [alias], /git [status|diff|log|commit], "
             "/schedule <time> <prompt>, /scheduled, /mode [normal|compact|verbose], /yolo [on|off], "
-            "/session, /status, /cancel, /stop, /clear, /restart [N [workspace]], /help",
+            "/session, /status, /cancel, /stop, /clear, /reset, /restart [N [workspace]], /help",
         )
 
     async def mode(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -856,11 +857,20 @@ class TelegramBridge:
         if not await self._require_access(update):
             return
 
-        cleared = await self._agent_service.clear(key=self._key(update))
+        key = self._key(update)
+        cleared = await self._agent_service.clear(key=key)
         if cleared:
-            await self._reply(update, "Cleared current session.")
+            await self._activity_handler(key=key).clear_chat_state(key=key)
+            workspace = self._agent_service.get_workspace(key=key)
+            if workspace is not None:
+                await self._reply(update, f"Cleared agent context in `{workspace}`.")
+            else:
+                await self._reply(update, "Cleared agent context.")
             return
         await self._reply(update, "No active session. Use /new first.")
+
+    async def reset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self.clear(update, context)
 
     async def restart(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_access(update):

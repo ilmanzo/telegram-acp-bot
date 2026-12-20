@@ -324,6 +324,10 @@ class LiveActivityService:
         del key
         return False
 
+    async def reset(self, *, key: ConversationKey) -> bool:
+        del key
+        return False
+
     def get_permission_policy(self, *, key: ConversationKey):
         del key
 
@@ -375,6 +379,10 @@ class PromptContextService:
         return False
 
     async def clear(self, *, key: ConversationKey) -> bool:
+        del key
+        return False
+
+    async def reset(self, *, key: ConversationKey) -> bool:
         del key
         return False
 
@@ -451,6 +459,10 @@ class ResumeService:
         del key
         return False
 
+    async def reset(self, *, key: ConversationKey) -> bool:
+        del key
+        return False
+
     def get_permission_policy(self, *, key: ConversationKey):
         del key
 
@@ -479,6 +491,10 @@ class ImplicitSessionServiceBase:
         return False
 
     async def clear(self, *, key: ConversationKey) -> bool:
+        del key
+        return False
+
+    async def reset(self, *, key: ConversationKey) -> bool:
         del key
         return False
 
