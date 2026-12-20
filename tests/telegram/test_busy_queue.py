@@ -511,7 +511,7 @@ async def test_on_busy_callback_stale_token_is_rejected():
     )
     await bridge.on_busy_callback(update_cb, make_context())
 
-    assert callback.answers[-1] == "Already sent."
+    assert callback.answers[-1] == BUSY_NOT_QUEUED_TEXT
     assert callback.reply_markup_cleared
 
     service.release()
@@ -554,7 +554,7 @@ async def test_on_busy_callback_stale_after_auto_drain():
     )
     await bridge.on_busy_callback(update_cb, make_context())
 
-    assert callback.answers[-1] == "Already sent."
+    assert callback.answers[-1] == BUSY_NOT_QUEUED_TEXT
 
 
 async def test_dispatch_reply_failure_clears_dequeued_prompt_state(mocker):
@@ -602,7 +602,7 @@ async def test_dispatch_reply_failure_clears_dequeued_prompt_state(mocker):
 
     await bridge.on_busy_callback(update_cb, make_context())
 
-    assert callback.answers[-1] == "Already sent."
+    assert callback.answers[-1] == BUSY_NOT_QUEUED_TEXT
 
 
 async def test_on_busy_callback_no_query_is_noop():
@@ -690,8 +690,10 @@ async def test_busy_queue_replaces_previous_pending_and_removes_old_button():
     # Send third message while still busy - should replace second pending
     await bridge.on_message(update_three, context)
 
-    # Old button (message_id=1) should be removed
-    assert any(e.get("message_id") == 1 for e in bot.edited_reply_markups)
+    # Old notice (message_id=1) says it was replaced and loses its button
+    assert [(e["message_id"], e["text"], e["reply_markup"]) for e in bot.edited_messages] == [
+        (1, BUSY_REPLACED_TEXT, None)
+    ]
     # New button sent (message_id=2)
     assert len(bot.sent_messages) == EXPECTED_BUSY_NOTIFY_MESSAGES_AFTER_REPLACE
 
@@ -726,7 +728,7 @@ async def test_on_busy_callback_edit_failure_is_handled_gracefully():
     )
     # No pending for TEST_CHAT_ID -> "Already sent." + edit attempt (which fails gracefully)
     await bridge.on_busy_callback(update, make_context())
-    assert callback.answers[-1] == "Already sent."
+    assert callback.answers[-1] == BUSY_NOT_QUEUED_TEXT
 
 
 async def test_on_busy_callback_send_now_edit_failure_is_handled():
@@ -1178,13 +1180,13 @@ async def test_restore_pending_prompt_keeps_newer_queued_prompt_and_drops_button
     bridge._pending_prompts_by_chat[TEST_CHAT_ID] = newer
     await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=older)
     assert bridge._pending_prompts_by_chat[TEST_CHAT_ID] is newer
-    assert [edit["message_id"] for edit in bot.edited_reply_markups] == [7]
+    assert [(edit["message_id"], edit["text"]) for edit in bot.edited_messages] == [(7, BUSY_REPLACED_TEXT)]
 
     await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=make_pending("no-button", None))
     bridge._app = None
     await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=older)
     assert bridge._pending_prompts_by_chat[TEST_CHAT_ID] is newer
-    assert [edit["message_id"] for edit in bot.edited_reply_markups] == [7]
+    assert [edit["message_id"] for edit in bot.edited_messages] == [7]
 
 
 async def test_stranded_prompt_runs_when_clearing_busy_button_fails(mocker):
@@ -1281,3 +1283,65 @@ async def test_log_text_preview_compacts_and_truncates():
 # ---------------------------------------------------------------------------
 # Compact activity mode tests
 # ---------------------------------------------------------------------------
+
+
+async def test_busy_queue_replaced_notice_falls_back_to_removing_button():
+    class TextEditFailingBot(DummyBot):
+        async def edit_message_text(self, **kwargs: object) -> None:
+            raise MarkdownFailureError
+
+    service = BlockingService()
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
+        agent_service=cast(AgentService, service),
+    )
+    bot = TextEditFailingBot()
+    bridge._app = cast(Application, SimpleNamespace(bot=bot))
+    context = make_context(application=SimpleNamespace(bot=bot))
+
+    task_one = asyncio.create_task(bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="first"), context))
+    await service._prompt_started.wait()
+    await bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="second"), context)
+    await bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="third"), context)
+
+    assert [(e["message_id"], e["reply_markup"]) for e in bot.edited_reply_markups] == [(1, None)]
+
+    service.release()
+    await task_one
+    assert service.prompts == ["first", "third"]
+
+
+async def test_stale_send_now_on_replaced_notice_answers_not_queued():
+    service = BlockingService()
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
+        agent_service=cast(AgentService, service),
+    )
+    bot = DummyBot()
+    bridge._app = cast(Application, SimpleNamespace(bot=bot))
+    context = make_context(application=SimpleNamespace(bot=bot))
+
+    task_one = asyncio.create_task(bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="first"), context))
+    await service._prompt_started.wait()
+    await bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="second"), context)
+    old_token = bridge._pending_prompts_by_chat[TEST_CHAT_ID].token
+    await bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="third"), context)
+
+    callback = DummyCallbackQuery(f"{BUSY_CALLBACK_PREFIX}|{old_token}")
+    update_cb = cast(
+        Update,
+        SimpleNamespace(
+            effective_user=SimpleNamespace(id=1),
+            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
+            callback_query=callback,
+            message=None,
+        ),
+    )
+    await bridge.on_busy_callback(update_cb, make_context())
+
+    assert callback.answers[-1] == BUSY_NOT_QUEUED_TEXT
+    assert service.cancelled is False
+    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID].prompt_input.text == "third"
+
+    service.release()
+    await task_one

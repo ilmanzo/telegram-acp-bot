@@ -31,6 +31,8 @@ from telegram_acp_bot.telegram import bot as bot_module
 from telegram_acp_bot.telegram import bridge as bridge_module
 from telegram_acp_bot.telegram.bot import (
     BUSY_CALLBACK_PREFIX,
+    BUSY_NOT_QUEUED_TEXT,
+    BUSY_REPLACED_TEXT,
     BUSY_SENT_TEXT,
     BUSY_STILL_QUEUED_TEXT,
     RESTART_EXIT_CODE,
@@ -582,6 +584,8 @@ def make_verbose_bridge() -> TelegramBridge:
 __all__ = [
     "ACP_STDIO_LIMIT_ERROR",
     "BUSY_CALLBACK_PREFIX",
+    "BUSY_NOT_QUEUED_TEXT",
+    "BUSY_REPLACED_TEXT",
     "BUSY_SENT_TEXT",
     "BUSY_STILL_QUEUED_TEXT",
     "COMPACT_STATUS_MSG_ID",

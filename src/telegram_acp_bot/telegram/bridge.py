@@ -75,7 +75,9 @@ from telegram_acp_bot.telegram.constants import (
     ACTIVITY_MODE_HELP,
     BUSY_CALLBACK_PARTS,
     BUSY_CALLBACK_PREFIX,
+    BUSY_NOT_QUEUED_TEXT,
     BUSY_QUEUED_TEXT,
+    BUSY_REPLACED_TEXT,
     BUSY_SENT_TEXT,
     BUSY_STILL_QUEUED_TEXT,
     KIND_LABELS,
@@ -758,7 +760,7 @@ class TelegramBridge:
 
         pending, already_dequeued = self._busy_prompt_for_token(chat_id=chat_id, token=token)
         if pending is None:
-            await query.answer("Already sent.")
+            await query.answer(BUSY_NOT_QUEUED_TEXT)
             await self._dismiss_busy_notification(chat_id=chat_id, pending=None, query=query)
             return
 
@@ -931,18 +933,12 @@ class TelegramBridge:
 
         The queue has one slot and a newer prompt replaces an older one (see
         `_queue_busy_prompt`), so a prompt queued meanwhile wins and the restored
-        one is dropped, with its *Send now* button removed.
+        one is dropped, with its notice marked as replaced and its *Send now*
+        button removed.
         """
         if self._pending_prompts_by_chat.setdefault(chat_id, pending) is pending:
             return
-        if pending.notify_msg_id is None or self._app is None:
-            return
-        with suppress(TelegramError):
-            await self._app.bot.edit_message_reply_markup(
-                chat_id=chat_id,
-                message_id=pending.notify_msg_id,
-                reply_markup=None,
-            )
+        await self._clear_busy_button(pending, text=BUSY_REPLACED_TEXT)
 
     async def _drain_prompt_queue(
         self,
@@ -1204,14 +1200,7 @@ class TelegramBridge:
     ) -> None:
         """Queue a prompt while the agent is busy and show a *Send now* inline button."""
         with bind_log_context(chat_id=chat_id, prompt_cycle_id=prompt_input.cycle_id):
-            old_pending = self._pending_prompts_by_chat.get(chat_id)
-            if old_pending is not None and old_pending.notify_msg_id is not None and self._app is not None:
-                with suppress(TelegramError):
-                    await self._app.bot.edit_message_reply_markup(
-                        chat_id=chat_id,
-                        message_id=old_pending.notify_msg_id,
-                        reply_markup=None,
-                    )
+            await self._clear_busy_button(self._pending_prompts_by_chat.get(chat_id), text=BUSY_REPLACED_TEXT)
 
             token = str(uuid4())
             pending = _PendingPrompt(prompt_input=prompt_input, update=update, token=token)
@@ -1237,11 +1226,12 @@ class TelegramBridge:
                 except TelegramError:
                     logger.exception("Failed to send busy notification for chat_id=%s", chat_id)
 
-    async def _clear_busy_button(self, pending: _PendingPrompt | None) -> None:
-        """Update the busy notification to `BUSY_SENT_TEXT`.
+    async def _clear_busy_button(self, pending: _PendingPrompt | None, *, text: str = BUSY_SENT_TEXT) -> None:
+        """Update the busy notification to `text` (default `BUSY_SENT_TEXT`).
 
-        Also remove the *Send now* button when the queued prompt is about to
-        be processed.
+        Also remove the *Send now* button, either because the queued prompt is
+        about to be processed or because a newer prompt replaced it. If the text
+        edit fails, at least the button is removed.
         """
         if pending is None or pending.notify_msg_id is None or self._app is None:
             return
@@ -1250,7 +1240,7 @@ class TelegramBridge:
                 await self._app.bot.edit_message_text(
                     chat_id=pending.prompt_input.chat_id,
                     message_id=pending.notify_msg_id,
-                    text=BUSY_SENT_TEXT,
+                    text=text,
                     reply_markup=None,
                 )
                 return

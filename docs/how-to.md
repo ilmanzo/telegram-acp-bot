@@ -137,7 +137,9 @@ When you send a message while the agent is already processing a previous prompt,
 Pressing **Send now** immediately cancels the current in-flight operation and processes your queued message.
 The queued notice is updated to `✅ Sent.` so chat state matches what happened.
 
-If the current task finishes naturally before you press the button, your queued message runs automatically and the button is removed (pressing it after that shows "Already sent." with no side effects).
+If the current task finishes naturally before you press the button, your queued message runs automatically and the button is removed (pressing it after that shows "This message is no longer queued." with no side effects).
+
+Only one message is queued per chat. If you send another message while the first one is still queued, the newer message replaces the older one: the older notice changes to `↪️ Replaced by a newer message. This one was not sent.`, its **Send now** button is removed, and only the newer message runs. Send them one at a time (or combine them in one message) if you need both.
 
 The same applies when the busy task is a scheduled prompt or when a prompt fails with an unexpected error: once the chat is free again, your queued message runs automatically.
 
