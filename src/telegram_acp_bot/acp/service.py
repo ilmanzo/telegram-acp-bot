@@ -56,6 +56,7 @@ from telegram_acp_bot.acp.models import (
     ResumableSession,
     SessionStatus,
 )
+from telegram_acp_bot.acp.permissions import is_read_only_tool_call
 from telegram_acp_bot.acp.process_info import read_rss_bytes
 from telegram_acp_bot.acp.protocols import (
     AcpConnectionFactory,
@@ -135,7 +136,7 @@ class AcpAgentService:
         *,
         program: str,
         args: list[str],
-        default_permission_mode: PermissionMode = "ask",
+        default_permission_mode: PermissionMode = "approve",
         permission_event_output: PermissionEventOutput = "stdout",
         mcp_servers: tuple[McpServerStdio | HttpMcpServer, ...] = (),
         channel_state_file: Path | None = None,
@@ -831,7 +832,11 @@ class AcpAgentService:
         for key, live in self._live_by_key.items():
             if live.acp_session_id != session_id:
                 continue
-            if live.permission_mode == "approve" or live.active_prompt_auto_approve:
+            if (
+                live.permission_mode == "approve"
+                or live.active_prompt_auto_approve
+                or is_read_only_tool_call(tool_call)
+            ):
                 auto_action = self._auto_approve_action(tuple(options))
                 return self._build_permission_response(options=tuple(options), action=auto_action)
             if live.permission_mode == "deny":

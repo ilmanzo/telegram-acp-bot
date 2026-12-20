@@ -42,6 +42,7 @@ from telegram_acp_bot.acp.models import (
     AgentPromptTimeoutError,
     AgentReply,
     PermissionDecisionAction,
+    PermissionMode,
     PermissionRequest,
     PromptFile,
     PromptImage,
@@ -155,6 +156,7 @@ class TelegramBridge:
         app.add_handler(CommandHandler("schedule", self.schedule_prompt))
         app.add_handler(CommandHandler("scheduled", self.scheduled))
         app.add_handler(CommandHandler("mode", self.mode))
+        app.add_handler(CommandHandler("yolo", self.yolo))
         app.add_handler(CommandHandler("session", self.session))
         app.add_handler(CommandHandler("status", self.status))
         app.add_handler(CommandHandler("cancel", self.cancel))
@@ -191,7 +193,7 @@ class TelegramBridge:
         await self._reply(
             update,
             "Commands: /new [workspace], /resume [N|workspace], /schedule <time> <prompt>, /scheduled, "
-            "/mode [normal|compact|verbose], "
+            "/mode [normal|compact|verbose], /yolo [on|off], "
             "/session, /status, /cancel, /stop, /clear, /restart [N [workspace]], /help",
         )
 
@@ -212,6 +214,40 @@ class TelegramBridge:
         mode = cast(ActivityMode, args[0])
         await self._set_activity_mode(key=key, mode=mode)
         await self._reply(update, f"Activity mode set to `{mode}`.")
+
+    async def yolo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_access(update):
+            return
+        key = self._key(update)
+        session_status = self._agent_service.get_session_status(key=key)
+        args = self._context_args(context)
+        if not args:
+            if session_status is None:
+                await self._reply(update, "No active session. Use /new first.")
+                return
+            mode = session_status.permission_mode
+            status_text = "enabled (auto-approving all tools)" if mode == "approve" else f"disabled (`{mode}` mode)"
+            await self._reply(
+                update,
+                f"YOLO mode is currently {status_text}.\nUsage: `/yolo [on|off]`",
+            )
+            return
+        if len(args) != 1 or args[0].lower() not in ("on", "off"):
+            await self._reply(update, "Usage: `/yolo [on|off]`")
+            return
+        target_mode: PermissionMode = "approve" if args[0].lower() == "on" else "ask"
+        updated = await self._agent_service.set_session_permission_mode(key=key, mode=target_mode)
+        if not updated:
+            await self._reply(update, "No active session to update. Use /new first.")
+            return
+        if target_mode == "approve":
+            await self._reply(update, "YOLO mode enabled (all tool requests will be auto-approved).")
+        else:
+            await self._reply(
+                update,
+                "YOLO mode disabled (`ask` mode). "
+                "Read-only operations remain auto-approved; destructive operations will require confirmation.",
+            )
 
     async def new_session(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_access(update):

@@ -82,14 +82,14 @@ async def test_permission_policy_defaults_and_updates(tmp_path: Path) -> None:
 
     policy = service.get_permission_policy(key=ConversationKey(1))
     assert policy is not None
-    assert policy.session_mode == "ask"
+    assert policy.session_mode == "approve"
     assert policy.next_prompt_auto_approve is False
 
-    assert await service.set_session_permission_mode(key=ConversationKey(1), mode="approve")
+    assert await service.set_session_permission_mode(key=ConversationKey(1), mode="ask")
     assert await service.set_next_prompt_auto_approve(key=ConversationKey(1), enabled=True)
     updated = service.get_permission_policy(key=ConversationKey(1))
     assert updated is not None
-    assert updated.session_mode == "approve"
+    assert updated.session_mode == "ask"
     assert updated.next_prompt_auto_approve is True
 
 

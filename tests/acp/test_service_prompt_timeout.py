@@ -165,6 +165,7 @@ async def test_pending_permission_request_does_not_count_as_idle(tmp_path: Path)
             return SimpleNamespace(stop_reason="end_turn")
 
     service, _ = await make_started(tmp_path, PermissionConnection())
+    service._live_by_key[KEY].permission_mode = "ask"
     requests = []
 
     async def handler(request):
@@ -335,7 +336,7 @@ async def test_session_status_describes_the_live_session_without_leaking_argumen
     assert status.prompt_running is False
     assert status.pending_permission_requests == 0
     assert status.prompt_timeout_seconds == TIMEOUT
-    assert status.permission_mode == "ask"
+    assert status.permission_mode == "approve"
     assert "secret" not in repr(status)
     assert service.get_session_status(key=ConversationKey(2)) is None
 

@@ -830,14 +830,14 @@ async def test_permission_policy_session_and_next_prompt(tmp_path: Path):
 
     policy = service.get_permission_policy(key=ConversationKey(9))
     assert policy is not None
-    assert policy.session_mode == "ask"
+    assert policy.session_mode == "approve"
     assert not policy.next_prompt_auto_approve
 
-    assert await service.set_session_permission_mode(key=ConversationKey(9), mode="approve")
+    assert await service.set_session_permission_mode(key=ConversationKey(9), mode="ask")
     assert await service.set_next_prompt_auto_approve(key=ConversationKey(9), enabled=True)
     policy = service.get_permission_policy(key=ConversationKey(9))
     assert policy is not None
-    assert policy.session_mode == "approve"
+    assert policy.session_mode == "ask"
     assert policy.next_prompt_auto_approve
 
     assert await service.prompt(key=ConversationKey(9), text="hello") is not None
@@ -918,13 +918,22 @@ async def test_decide_permission_states(tmp_path: Path):
     denied_unknown_session = await service._decide_permission("unknown", [option], tool_call)
     assert denied_unknown_session.outcome.outcome == "cancelled"
 
+    live = service._live_by_key[ConversationKey(1)]
+    assert live.permission_mode == "approve"
+
+    # Default approve / yolo mode auto-approves all tool calls
+    approved_session = await service._decide_permission("perm", [option], tool_call)
+    assert approved_session.outcome.outcome == "selected"
+
+    # In ask mode, mutating tool calls prompt (or cancel when no handler is set)
+    live.permission_mode = "ask"
     asked_mode = await service._decide_permission("perm", [option], tool_call)
     assert asked_mode.outcome.outcome == "cancelled"
 
-    live = service._live_by_key[ConversationKey(1)]
-    live.permission_mode = "approve"
-    approved_session = await service._decide_permission("perm", [option], tool_call)
-    assert approved_session.outcome.outcome == "selected"
+    # In ask mode, read-only tool calls are auto-approved without asking
+    ro_tool = ToolCall(title="cat file.txt", tool_call_id="tc-ro", kind="execute")
+    approved_ro = await service._decide_permission("perm", [option], ro_tool)
+    assert approved_ro.outcome.outcome == "selected"
 
     live.permission_mode = "deny"
     denied_session = await service._decide_permission("perm", [option], tool_call)
@@ -953,6 +962,7 @@ async def test_decide_permission_ask_mode_with_handler(tmp_path: Path):
         SessionRegistry(),
         program="agent",
         args=[],
+        default_permission_mode="ask",
         spawner=fake_spawn,
         connector=fake_connect,
     )
@@ -989,6 +999,7 @@ async def test_respond_permission_request_always_enables_session_approve(tmp_pat
         SessionRegistry(),
         program="agent",
         args=[],
+        default_permission_mode="ask",
         spawner=fake_spawn,
         connector=fake_connect,
     )
@@ -1118,6 +1129,7 @@ async def test_decide_permission_timeout_returns_cancelled(tmp_path: Path, monke
         SessionRegistry(),
         program="agent",
         args=[],
+        default_permission_mode="ask",
         spawner=fake_spawn,
         connector=fake_connect,
     )

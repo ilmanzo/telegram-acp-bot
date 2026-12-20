@@ -84,7 +84,7 @@ async def test_status_reports_runtime_facts_of_the_topic_session(tmp_path: Path)
     assert "Queued prompts: 1/1" in text
     assert "Scheduled tasks: 2" in text
     assert "Prompt timeout: 90s without agent activity" in text
-    assert "Permission mode: ask" in text
+    assert "Permission mode: approve" in text
     assert "Pending permission requests: 2" in text
 
     other_topic = group_update(8)

@@ -147,7 +147,7 @@ def get_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--permission-mode",
-        default=os.getenv("ACP_PERMISSION_MODE", "ask"),
+        default=os.getenv("ACP_PERMISSION_MODE", "approve"),
         choices=["ask", "approve", "deny"],
         help="Default ACP permission mode.",
     )

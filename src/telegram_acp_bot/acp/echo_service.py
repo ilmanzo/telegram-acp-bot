@@ -32,7 +32,7 @@ class EchoAgentService:
     async def new_session(self, *, key: ConversationKey, workspace: Path) -> str:
         workspace = self._prepare_workspace(workspace)
         session = self._registry.create_or_replace(key=key, workspace=workspace)
-        self._session_permission_mode[key] = "ask"
+        self._session_permission_mode[key] = "approve"
         self._next_prompt_auto_approve[key] = False
         return session.session_id
 

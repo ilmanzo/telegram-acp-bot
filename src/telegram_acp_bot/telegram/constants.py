@@ -30,6 +30,7 @@ BOT_COMMANDS: tuple[tuple[str, str], ...] = (
     ("schedule", "Schedule a prompt for later [time prompt]"),
     ("scheduled", "List and cancel scheduled follow-ups"),
     ("mode", "Show or set activity mode [normal|compact|verbose]"),
+    ("yolo", "Show or toggle YOLO mode [on|off]"),
     ("session", "Show the active session workspace"),
     ("status", "Show agent runtime status (PID, memory, queue)"),
     ("cancel", "Cancel the current agent operation"),

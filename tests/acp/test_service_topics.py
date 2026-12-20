@@ -30,10 +30,10 @@ async def test_topics_of_one_chat_have_independent_sessions(tmp_path: Path):
     assert service.get_active_session_context(key=TOPIC_A) is None
     assert service.get_active_session_context(key=TOPIC_B) == ("s-b", tmp_path)
     assert service.get_active_session_context(key=GENERAL) == ("s-general", tmp_path)
-    assert await service.set_session_permission_mode(key=TOPIC_B, mode="approve")
+    assert await service.set_session_permission_mode(key=TOPIC_B, mode="deny")
     policy_general = service.get_permission_policy(key=GENERAL)
     assert policy_general is not None
-    assert policy_general.session_mode != "approve"
+    assert policy_general.session_mode != "deny"
     await service.stop(key=GENERAL)
     await service.stop(key=TOPIC_B)
 

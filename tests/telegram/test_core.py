@@ -33,6 +33,7 @@ async def test_start_and_help():
     assert "Commands:" in update.message.replies[1]
     assert "/cancel" in update.message.replies[1]
     assert "/mode" in update.message.replies[1]
+    assert "/yolo" in update.message.replies[1]
     assert "/scheduled" in update.message.replies[1]
 
 
@@ -75,6 +76,76 @@ async def test_mode_command_stops_when_access_is_denied():
 
     assert update.message is not None
     assert update.message.replies == ["Access denied for this bot."]
+
+
+async def test_yolo_command_stops_when_access_is_denied():
+    bridge = make_bridge(allowed_ids={99})
+    update = make_update(with_message=True)
+
+    await bridge.yolo(update, make_context(args=["on"]))
+
+    assert update.message is not None
+    assert update.message.replies == ["Access denied for this bot."]
+
+
+async def test_yolo_command_reports_no_session():
+    bridge = make_bridge()
+    update = make_update(with_message=True)
+
+    await bridge.yolo(update, make_context())
+
+    assert update.message is not None
+    assert update.message.replies == ["No active session. Use /new first."]
+
+
+async def test_yolo_command_reports_current_status():
+    bridge = make_bridge()
+    update = make_update(with_message=True)
+    await bridge.new_session(update, make_context())
+    update.message.replies.clear()
+
+    await bridge.yolo(update, make_context())
+
+    assert update.message is not None
+    assert "YOLO mode is currently enabled (auto-approving all tools)." in update.message.replies[0]
+
+
+async def test_yolo_command_disables_and_enables():
+    bridge = make_bridge()
+    update = make_update(with_message=True)
+    await bridge.new_session(update, make_context())
+    update.message.replies.clear()
+
+    await bridge.yolo(update, make_context(args=["off"]))
+    assert "YOLO mode disabled (ask mode)." in update.message.replies[0]
+
+    update.message.replies.clear()
+    await bridge.yolo(update, make_context())
+    assert "YOLO mode is currently disabled (ask mode)." in update.message.replies[0]
+
+    update.message.replies.clear()
+    await bridge.yolo(update, make_context(args=["on"]))
+    assert "YOLO mode enabled (all tool requests will be auto-approved)." in update.message.replies[0]
+
+
+async def test_yolo_command_rejects_invalid_args():
+    bridge = make_bridge()
+    update = make_update(with_message=True)
+
+    await bridge.yolo(update, make_context(args=["maybe"]))
+
+    assert update.message is not None
+    assert update.message.replies == ["Usage: /yolo [on|off]"]
+
+
+async def test_yolo_command_fails_to_update_missing_session():
+    bridge = make_bridge()
+    update = make_update(with_message=True)
+
+    await bridge.yolo(update, make_context(args=["on"]))
+
+    assert update.message is not None
+    assert update.message.replies == ["No active session to update. Use /new first."]
 
 
 async def test_start_allows_user_by_username_allowlist():
