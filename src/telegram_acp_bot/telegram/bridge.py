@@ -51,6 +51,7 @@ from telegram_acp_bot.acp.models import (
 )
 from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.logging_context import bind_log_context, log_text_preview
+from telegram_acp_bot.mcp.state import load_and_clear_quick_replies
 from telegram_acp_bot.scheduled_tasks import (
     ScheduledTask,
     ScheduledTaskDeferredError,
@@ -75,11 +76,14 @@ from telegram_acp_bot.telegram.constants import (
     BUSY_QUEUED_TEXT,
     BUSY_SENT_TEXT,
     BUSY_STILL_QUEUED_TEXT,
+    CALLBACK_DATA_PARTS,
     KIND_LABELS,
+    MAX_GIT_DIFF_CHARS,
     MAX_RESTART_ARGS,
     MAX_RESUME_ARGS,
     PERMISSION_CALLBACK_PARTS,
     PERMISSION_CALLBACK_PREFIX,
+    QR_GRID_COLUMNS,
     REPLY_LABEL,
     RESUME_CALLBACK_PARTS,
     RESUME_CALLBACK_PREFIX,
@@ -92,6 +96,7 @@ from telegram_acp_bot.telegram.constants import (
     SCHEDULED_KEYBOARD_MAX_ROWS,
     SEARCH_LABEL_NEUTRAL,
     SEARCH_LABEL_WEB,
+    WS_GRID_COLUMNS,
 )
 from telegram_acp_bot.telegram.models import (
     AgentService,
@@ -133,6 +138,7 @@ class TelegramBridge:
         self._app: Application | None = None
         self._restart_requested = False
         self._activity_mode_by_key: dict[ConversationKey, ActivityMode] = {}
+        self._quick_reply_tokens: dict[str, str] = {}
         self._implicit_start_locks_by_key: dict[ConversationKey, asyncio.Lock] = {}
         self._pending_resume_choices_by_key: dict[ConversationKey, _PendingResumeChoices] = {}
         self._prompt_queue = PromptQueue(run=self._drain_prompt_queue, clear_notice=self._clear_busy_button)
@@ -157,6 +163,8 @@ class TelegramBridge:
         app.add_handler(CommandHandler("scheduled", self.scheduled))
         app.add_handler(CommandHandler("mode", self.mode))
         app.add_handler(CommandHandler("yolo", self.yolo))
+        app.add_handler(CommandHandler("ws", self.ws))
+        app.add_handler(CommandHandler("git", self.git))
         app.add_handler(CommandHandler("session", self.session))
         app.add_handler(CommandHandler("status", self.status))
         app.add_handler(CommandHandler("cancel", self.cancel))
@@ -167,6 +175,8 @@ class TelegramBridge:
         app.add_handler(CallbackQueryHandler(self.on_resume_callback, pattern=r"^resume\|"))
         app.add_handler(CallbackQueryHandler(self.on_scheduled_callback, pattern=r"^scheduled\|"))
         app.add_handler(CallbackQueryHandler(self.on_busy_callback, pattern=r"^busy\|"))
+        app.add_handler(CallbackQueryHandler(self.on_ws_callback, pattern=r"^ws\|"))
+        app.add_handler(CallbackQueryHandler(self.on_quick_reply_callback, pattern=r"^qr\|"))
         app.add_handler(
             MessageHandler((filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, self.on_message)
         )
@@ -192,8 +202,8 @@ class TelegramBridge:
             return
         await self._reply(
             update,
-            "Commands: /new [workspace], /resume [N|workspace], /schedule <time> <prompt>, /scheduled, "
-            "/mode [normal|compact|verbose], /yolo [on|off], "
+            "Commands: /new [workspace], /resume [N|workspace], /ws [alias], /git [status|diff|log|commit], "
+            "/schedule <time> <prompt>, /scheduled, /mode [normal|compact|verbose], /yolo [on|off], "
             "/session, /status, /cancel, /stop, /clear, /restart [N [workspace]], /help",
         )
 
@@ -248,6 +258,247 @@ class TelegramBridge:
                 "YOLO mode disabled (`ask` mode). "
                 "Read-only operations remain auto-approved; destructive operations will require confirmation.",
             )
+
+    async def ws(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_access(update):
+            return
+
+        key = self._key(update)
+        args = self._context_args(context)
+        if not args:
+            await self._show_workspace_picker(update=update, key=key)
+            return
+
+        target = args[0].strip()
+        workspace_path = self._config.workspaces.get(target)
+        if workspace_path is None:
+            workspace_path = self._workspace_from_args([target])
+
+        started = await self._start_session(
+            update=update,
+            key=key,
+            workspace=workspace_path,
+            invalid_workspace_label="Invalid workspace",
+        )
+        if started is None:
+            return
+        session_id, active_workspace = started
+        await self._reply(update, f"Workspace switched to `{active_workspace}` (session `{session_id}`)")
+
+    async def _show_workspace_picker(self, *, update: Update, key: ConversationKey) -> None:
+        workspaces = self._config.workspaces
+        if not workspaces:
+            active = self._agent_service.get_session_status(key=key)
+            current = active.workspace if active else self._config.default_workspace
+            msg = (
+                f"Current workspace: `{current}`\n"
+                "No workspace aliases configured. Use `/ws <path>` or configure workspaces."
+            )
+            await self._reply(update, msg)
+            return
+
+        active = self._agent_service.get_session_status(key=key)
+        current_path = active.workspace.resolve() if active else None
+        buttons: list[list[InlineKeyboardButton]] = []
+        row: list[InlineKeyboardButton] = []
+        for alias, ws_path in sorted(workspaces.items()):
+            is_active = current_path == ws_path.resolve() if current_path else False
+            label = f"✓ {alias}" if is_active else alias
+            row.append(InlineKeyboardButton(text=label, callback_data=f"ws|{alias}"))
+            if len(row) == WS_GRID_COLUMNS:
+                buttons.append(row)
+                row = []
+        if row:
+            buttons.append(row)
+
+        current_text = f"Active: `{current_path}`\n\n" if current_path else ""
+        await self._reply(
+            update,
+            f"{current_text}Select a workspace:",
+            reply_markup=InlineKeyboardMarkup(buttons),
+        )
+
+    async def on_ws_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        del context
+        query = update.callback_query
+        if query is None:
+            return
+
+        if not await self._require_access(update):
+            await query.answer("Access denied.")
+            return
+
+        data = query.data or ""
+        parts = data.split("|", maxsplit=1)
+        if len(parts) != CALLBACK_DATA_PARTS:
+            await query.answer("Invalid workspace action.")
+            return
+        alias = parts[1]
+        workspace_path = self._config.workspaces.get(alias)
+        if workspace_path is None:
+            await query.answer(f"Unknown workspace alias '{alias}'")
+            return
+
+        key = self._key_from_update_or_query(update=update, query=query)
+        if key is None:
+            await query.answer("Missing chat.")
+            return
+
+        started = await self._start_session(
+            update=update,
+            key=key,
+            workspace=workspace_path,
+            invalid_workspace_label="Invalid workspace",
+        )
+        if started is None:
+            await query.answer("Failed to switch workspace.")
+            return
+        session_id, active_workspace = started
+        await query.answer(f"Switched to {alias}")
+        with suppress(TelegramError):
+            await query.edit_message_text(
+                f"Workspace switched to `{alias}`: `{active_workspace}` (session `{session_id}`)"
+            )
+
+    async def git(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_access(update):
+            return
+
+        key = self._key(update)
+        session_status = self._agent_service.get_session_status(key=key)
+        if session_status is None:
+            await self._reply(update, "No active session. Use /new first.")
+            return
+
+        cwd = session_status.workspace
+        args = self._context_args(context)
+        subcmd = args[0].lower() if args else "status"
+
+        if subcmd in ("status", "st"):
+            await self._git_status(update=update, cwd=cwd)
+        elif subcmd in ("diff", "df"):
+            await self._git_diff(update=update, cwd=cwd, args=args)
+        elif subcmd in ("log", "history"):
+            await self._git_log(update=update, cwd=cwd)
+        elif subcmd in ("commit", "ci"):
+            await self._git_commit(update=update, cwd=cwd, args=args)
+        else:
+            await self._reply(
+                update,
+                "Git shortcuts: `/git status`, `/git diff [--staged]`, `/git log`, `/git commit <message>`",
+            )
+
+    async def _git_status(self, *, update: Update, cwd: Path) -> None:
+        cmd = ["git", "status", "--short"]
+        result = await self._run_git_command(cwd, cmd)
+        if not result.strip():
+            await self._reply(update, f"Git status in `{cwd}`:\nWorking tree clean.")
+            return
+        await self._reply(update, f"Git status in `{cwd}`:\n```\n{result}\n```")
+
+    async def _git_diff(self, *, update: Update, cwd: Path, args: list[str]) -> None:
+        is_staged = "--staged" in args or "--cached" in args
+        cmd = ["git", "diff", "--staged"] if is_staged else ["git", "diff"]
+        result = await self._run_git_command(cwd, cmd)
+        if not result.strip():
+            await self._reply(update, f"Git diff in `{cwd}`:\nNo changes.")
+            return
+        if len(result) > MAX_GIT_DIFF_CHARS:
+            result = result[:MAX_GIT_DIFF_CHARS] + "\n... (truncated)"
+        label = "staged changes" if is_staged else "unstaged changes"
+        await self._reply(update, f"Git diff ({label}) in `{cwd}`:\n```diff\n{result}\n```")
+
+    async def _git_log(self, *, update: Update, cwd: Path) -> None:
+        cmd = ["git", "log", "-n", "5", "--oneline"]
+        result = await self._run_git_command(cwd, cmd)
+        await self._reply(update, f"Git log in `{cwd}`:\n```\n{result}\n```")
+
+    async def _git_commit(self, *, update: Update, cwd: Path, args: list[str]) -> None:
+        commit_msg = " ".join(args[1:]).strip() if len(args) > 1 else ""
+        if not commit_msg:
+            await self._reply(update, "Usage: `/git commit <commit message>`")
+            return
+        cmd = ["git", "commit", "-m", commit_msg]
+        result = await self._run_git_command(cwd, cmd)
+        await self._reply(update, f"Git commit in `{cwd}`:\n```\n{result}\n```")
+
+    @staticmethod
+    async def _run_git_command(cwd: Path, cmd: list[str]) -> str:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=cwd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
+        except OSError as exc:
+            return f"Git execution error: {exc}"
+        out = stdout.decode("utf-8", errors="replace").strip()
+        err = stderr.decode("utf-8", errors="replace").strip()
+        if proc.returncode != 0:
+            return f"Error (exit {proc.returncode}):\n{err or out}"
+        return out or err
+
+    def _build_quick_replies_keyboard(self, buttons: list[dict[str, str]]) -> InlineKeyboardMarkup:
+        keyboard: list[list[InlineKeyboardButton]] = []
+        row: list[InlineKeyboardButton] = []
+        for btn in buttons:
+            token = uuid4().hex[:10]
+            self._quick_reply_tokens[token] = btn["prompt"]
+            row.append(InlineKeyboardButton(text=btn["text"], callback_data=f"qr|{token}"))
+            if len(row) == QR_GRID_COLUMNS:
+                keyboard.append(row)
+                row = []
+        if row:
+            keyboard.append(row)
+        return InlineKeyboardMarkup(keyboard)
+
+    async def on_quick_reply_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if query is None:
+            return
+
+        if not await self._require_access(update):
+            await query.answer("Access denied.")
+            return
+
+        data = query.data or ""
+        parts = data.split("|", maxsplit=1)
+        if len(parts) != CALLBACK_DATA_PARTS:
+            await query.answer("Invalid quick reply.")
+            return
+        token = parts[1]
+        prompt_text = self._quick_reply_tokens.get(token)
+        if not prompt_text:
+            await query.answer("Quick reply expired.")
+            return
+
+        key = self._key_from_update_or_query(update=update, query=query)
+        if key is None:
+            await query.answer("Missing chat.")
+            return
+
+        await query.answer(f"Queued: {prompt_text[:20]}...")
+        prompt_input = _PromptInput(key=key, text=prompt_text, cycle_id=uuid4().hex[:12], images=(), files=())
+        lock = self._prompt_queue.lock(key)
+        with bind_log_context(key=key, prompt_cycle_id=prompt_input.cycle_id):
+            logger.info("Prompt received via quick reply: %s", log_text_preview(prompt_input.text))
+
+        if lock.locked():
+            await self._queue_busy_prompt(key=key, prompt_input=prompt_input, update=update)
+            return
+
+        try:
+            async with lock:
+                await self._drain_prompt_queue(
+                    key=key,
+                    update=update,
+                    bot=context.bot,
+                    prompt_input=prompt_input,
+                )
+        finally:
+            self._prompt_queue.schedule_drain(key=key, bot=context.bot)
 
     async def new_session(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_access(update):
@@ -1080,14 +1331,24 @@ class TelegramBridge:
             for block in reply.activity_blocks:
                 await self._reply_activity_block(update, block, workspace=workspace)
         await self._send_attachments(update, reply)
+        reply_markup: InlineKeyboardMarkup | None = None
+        state_file = getattr(self._agent_service, "_channel_state_file", None)
+        if state_file is not None:
+            session_status = self._agent_service.get_session_status(key=key)
+            if session_status is not None:
+                buttons = load_and_clear_quick_replies(state_file, session_status.session_id)
+                if buttons:
+                    reply_markup = self._build_quick_replies_keyboard(buttons)
+
         if reply.text.strip():
             anchor_message_id = await self._activity_handler(key=key).finalize_reply(
                 key=key,
                 update=update,
                 text=reply.text,
+                reply_markup=reply_markup,
             )
             if anchor_message_id is None:
-                sent_message = await self._reply(update, reply.text)
+                sent_message = await self._reply(update, reply.text, reply_markup=reply_markup)
                 anchor_message_id = None if sent_message is None else sent_message.message_id
             if anchor_message_id is not None:
                 await self._bind_pending_scheduled_tasks(key=key, anchor_message_id=anchor_message_id)
@@ -1688,14 +1949,16 @@ class TelegramBridge:
         return _RestartArgs(resume_index=resume_index, workspace=workspace)
 
     @staticmethod
-    async def _reply(update: Update, text: str) -> Message | None:
-        return await TelegramBridge._reply_message(update.message, text)
+    async def _reply(update: Update, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> Message | None:
+        return await TelegramBridge._reply_message(update.message, text, reply_markup=reply_markup)
 
     @staticmethod
-    async def _reply_message(message: Message | None, text: str) -> Message | None:
+    async def _reply_message(
+        message: Message | None, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    ) -> Message | None:
         if message is None:
             return None
-        return await Sender.reply_markdown(message, text=text)
+        return await Sender.reply_markdown(message, text=text, reply_markup=reply_markup)
 
     @staticmethod
     async def _reply_activity_block(

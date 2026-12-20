@@ -51,8 +51,10 @@ class _ActivityModeHandler:
     async def on_activity_event(self, *, key: ConversationKey, block: AgentActivityBlock) -> None:
         raise NotImplementedError
 
-    async def finalize_reply(self, *, key: ConversationKey, update: Update, text: str) -> int | None:
-        del key, update, text
+    async def finalize_reply(
+        self, *, key: ConversationKey, update: Update, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    ) -> int | None:
+        del key, update, text, reply_markup
         return None
 
     async def handle_empty_reply(self, *, key: ConversationKey) -> None:
@@ -162,10 +164,12 @@ class _CompactActivityModeHandler(_ActivityModeHandler):
             if existing_msg_id is not None:
                 self._ensure_animation(key=key, message_id=existing_msg_id)
 
-    async def finalize_reply(self, *, key: ConversationKey, update: Update, text: str) -> int | None:
+    async def finalize_reply(
+        self, *, key: ConversationKey, update: Update, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    ) -> int | None:
         if self._bridge._app is None or key not in self._status_msg_id:
             return None
-        return await self._finalize(key=key, update=update, text=text)
+        return await self._finalize(key=key, update=update, text=text, reply_markup=reply_markup)
 
     async def handle_empty_reply(self, *, key: ConversationKey) -> None:
         await self._clear_status(key)
@@ -173,7 +177,9 @@ class _CompactActivityModeHandler(_ActivityModeHandler):
     async def clear_chat_state(self, *, key: ConversationKey) -> None:
         await self._clear_status(key)
 
-    async def _finalize(self, *, key: ConversationKey, update: Update, text: str) -> int | None:
+    async def _finalize(
+        self, *, key: ConversationKey, update: Update, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    ) -> int | None:
         """Replace the compact in-progress status message with the final reply.
 
         Edits the status message in place when possible. Falls back to deleting it
@@ -186,13 +192,13 @@ class _CompactActivityModeHandler(_ActivityModeHandler):
         self._status_label.pop(key, None)
         if status_msg_id is not None and app is not None:
             success = await Sender.edit_markdown_in_chat(
-                bot=app.bot, chat_id=key.chat_id, message_id=status_msg_id, text=text
+                bot=app.bot, chat_id=key.chat_id, message_id=status_msg_id, text=text, reply_markup=reply_markup
             )
             if success:
                 return status_msg_id
             with suppress(TelegramError):
                 await app.bot.delete_message(chat_id=key.chat_id, message_id=status_msg_id)
-        sent_message = await self._bridge._reply(update, text)
+        sent_message = await self._bridge._reply(update, text, reply_markup=reply_markup)
         return None if sent_message is None else sent_message.message_id
 
     async def _clear_status(self, key: ConversationKey) -> None:
@@ -274,7 +280,9 @@ class _VerboseActivityModeHandler(_ActivityModeHandler):
             self._clear_pending(key=key, slot_key=slot_key)
             await self._apply_block_locked(key=key, slot_key=slot_key, block=block)
 
-    async def finalize_reply(self, *, key: ConversationKey, update: Update, text: str) -> int | None:
+    async def finalize_reply(
+        self, *, key: ConversationKey, update: Update, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    ) -> int | None:
         del update
         app = self._bridge._app
         if app is None:
@@ -298,6 +306,7 @@ class _VerboseActivityModeHandler(_ActivityModeHandler):
                 message_id=active.message_id,
                 text=first_text,
                 entities=first_entities,
+                reply_markup=reply_markup if len(chunks) == 1 else None,
             )
             if edited:
                 await Sender.send_rendered_chunks_to_chat(bot=app.bot, key=key, chunks=chunks[1:])

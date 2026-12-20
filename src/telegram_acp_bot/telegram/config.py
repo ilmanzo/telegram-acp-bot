@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from telegram_acp_bot.acp.models import ActivityMode
@@ -18,6 +18,7 @@ class BotConfig:
     default_workspace: Path
     activity_mode: ActivityMode = "normal"
     schedule_languages: tuple[str, ...] = ("en", "es")
+    workspaces: dict[str, Path] = field(default_factory=dict)
 
     @property
     def compact_activity(self) -> bool:
@@ -33,6 +34,7 @@ def make_config(  # noqa: PLR0913
     activity_mode: ActivityMode = "normal",
     compact_activity: bool | None = None,
     schedule_languages: list[str] | None = None,
+    workspaces: dict[str, str | Path] | None = None,
 ) -> BotConfig:
     normalized_usernames = {
         username.lstrip("@").strip().lower() for username in (allowed_usernames or []) if username.strip()
@@ -42,6 +44,9 @@ def make_config(  # noqa: PLR0913
     ) or ("en", "es")
     if compact_activity is not None:
         activity_mode = "compact" if compact_activity else "normal"
+    normalized_workspaces = {
+        alias.strip(): Path(p).expanduser() for alias, p in (workspaces or {}).items() if alias.strip()
+    }
     return BotConfig(
         token=token,
         allowed_user_ids=set(allowed_user_ids),
@@ -49,4 +54,5 @@ def make_config(  # noqa: PLR0913
         default_workspace=Path(workspace).expanduser(),
         activity_mode=activity_mode,
         schedule_languages=normalized_schedule_languages,
+        workspaces=normalized_workspaces,
     )

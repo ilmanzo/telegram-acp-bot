@@ -246,9 +246,11 @@ class Sender:
         return await Sender.send_chunks(target, Sender.render_markdown_chunks_or_plain(text), reply_markup=reply_markup)
 
     @staticmethod
-    async def reply_markdown(message: Message, *, text: str) -> Message | None:
+    async def reply_markdown(
+        message: Message, *, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    ) -> Message | None:
         """Reply to `message` with Markdown `text`. Returns the first sent message."""
-        return await Sender.send_markdown(Sender.reply_to(message), text)
+        return await Sender.send_markdown(Sender.reply_to(message), text, reply_markup=reply_markup)
 
     @staticmethod
     async def send_markdown_to_chat(

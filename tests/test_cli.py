@@ -1275,3 +1275,31 @@ def test_startup_failure_traceback_does_not_leak_token(mocker, capsys):
     assert exit_code == 1
     assert "InvalidToken" in output
     assert _LEAKY_TOKEN not in output
+
+
+def test_main_config_file_and_cli_workspaces(mocker, monkeypatch, tmp_path):
+    """Workspaces from config file and CLI --workspace-alias are passed to make_config."""
+    monkeypatch.delenv("ACP_AGENT_COMMAND", raising=False)
+    mock_run_polling = mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    config_path = _write_config(
+        tmp_path,
+        {
+            "telegram": {"bot_token": "T"},
+            "acp": {"agent_command": "a"},
+            "workspaces": {"cfg_ws": str(tmp_path / "cfg")},
+        },
+    )
+    assert (
+        main(
+            [
+                "--config",
+                str(config_path),
+                "--workspace-alias",
+                f"cli_ws={tmp_path / 'cli'}",
+            ]
+        )
+        == 0
+    )
+    config = mock_run_polling.call_args.args[0]
+    assert config.workspaces["cfg_ws"] == (tmp_path / "cfg")
+    assert config.workspaces["cli_ws"] == (tmp_path / "cli")

@@ -23,6 +23,10 @@ from telegram_acp_bot.mcp.tools.attachments import (
     register_attachment_tools,
     telegram_send_attachment,
 )
+from telegram_acp_bot.mcp.tools.quick_replies import (
+    register_quick_replies_tools,
+    telegram_send_quick_replies,
+)
 from telegram_acp_bot.mcp.tools.reactions import (
     STANDARD_REACTION_EMOJI_LIST,
     STANDARD_REACTION_EMOJIS,
@@ -82,6 +86,7 @@ __all__ = [
     "schedule_task",
     "telegram_channel_info",
     "telegram_send_attachment",
+    "telegram_send_quick_replies",
     "telegram_set_message_reaction",
     "timedelta",
 ]
@@ -106,7 +111,7 @@ def telegram_channel_info() -> dict[str, object]:
         "supports_message_reactions": True,
         "supported_reaction_emojis": STANDARD_REACTION_EMOJI_LIST,
         "supports_scheduled_tasks": True,
-        "supports_followup_buttons": False,
+        "supports_followup_buttons": True,
         "status": "active",
     }
 
@@ -114,6 +119,7 @@ def telegram_channel_info() -> dict[str, object]:
 register_attachment_tools(mcp)
 register_reaction_tools(mcp)
 register_scheduling_tools(mcp)
+register_quick_replies_tools(mcp)
 
 
 def main() -> None:

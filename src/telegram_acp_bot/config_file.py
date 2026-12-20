@@ -58,6 +58,19 @@ def _validate_config(data: dict[str, Any], path: Path) -> None:
         _validate_acp_section(data["acp"], path)
     if "mcp_servers" in data:
         _validate_mcp_servers_section(data["mcp_servers"], path)
+    workspaces = data.get("workspaces")
+    if workspaces is None and isinstance(data.get("acp"), dict):
+        workspaces = data["acp"].get("workspaces")
+    if workspaces is not None:
+        _validate_workspaces_section(workspaces, path)
+
+
+def _validate_workspaces_section(ws: object, path: Path, prefix: str = "workspaces") -> None:
+    if not isinstance(ws, dict):
+        raise _err(path, f"'{prefix}' must be a JSON object")
+    for alias, target in ws.items():
+        if not isinstance(alias, str) or not isinstance(target, str):
+            raise _err(path, f"'{prefix}.{alias}' must map string alias to string path")
 
 
 def _validate_telegram_section(tg: dict[str, Any], path: Path) -> None:

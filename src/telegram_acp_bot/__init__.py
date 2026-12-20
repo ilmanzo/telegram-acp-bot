@@ -146,6 +146,13 @@ def get_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--workspace-alias",
+        action="append",
+        default=[],
+        metavar="ALIAS=PATH",
+        help="Workspace alias for /ws command (e.g. --workspace-alias job-radar=/path/to/job-radar).",
+    )
+    parser.add_argument(
         "--permission-mode",
         default=os.getenv("ACP_PERMISSION_MODE", "approve"),
         choices=["ask", "approve", "deny"],
@@ -599,6 +606,12 @@ def main(args: list[str] | None = None) -> int:
         extra_servers=config_data.get("mcp_servers"),
     )
 
+    configured_workspaces = dict(config_data.get("workspaces") or config_data.get("acp", {}).get("workspaces") or {})
+    for item in opts.workspace_alias:
+        if "=" in item:
+            alias, target = item.split("=", 1)
+            configured_workspaces[alias.strip()] = target.strip()
+
     config = make_config(
         token=opts.telegram_token,
         allowed_user_ids=allowed_user_ids,
@@ -606,6 +619,7 @@ def main(args: list[str] | None = None) -> int:
         workspace=opts.workspace,
         activity_mode=cast(ActivityMode, opts.activity_mode),
         schedule_languages=schedule_languages,
+        workspaces=configured_workspaces,
     )
     service = AcpAgentService(
         SessionRegistry(),

@@ -265,3 +265,20 @@ def test_acp_prompt_timeout_must_be_a_number(tmp_path: Path, value) -> None:
 
 def test_acp_prompt_timeout_accepts_numbers(tmp_path: Path) -> None:
     assert load_config_file(write_config(tmp_path, {"acp": {"prompt_timeout": 90}}))["acp"]["prompt_timeout"] == 90  # noqa: PLR2004
+
+
+def test_workspaces_valid(tmp_path: Path) -> None:
+    data = {"workspaces": {"job-radar": "/home/andrea/ws/job-radar", "obsidian": "/home/andrea/sync"}}
+    assert load_config_file(write_config(tmp_path, data)) == data
+    acp_data = {"acp": {"workspaces": {"bot": "/tmp/bot"}}}
+    assert load_config_file(write_config(tmp_path, acp_data)) == acp_data
+
+
+def test_workspaces_invalid_not_object(tmp_path: Path) -> None:
+    with pytest.raises(ConfigFileError, match=r"'workspaces' must be a JSON object"):
+        load_config_file(write_config(tmp_path, {"workspaces": ["bad"]}))
+
+
+def test_workspaces_invalid_entry_not_string(tmp_path: Path) -> None:
+    with pytest.raises(ConfigFileError, match=r"must map string alias to string path"):
+        load_config_file(write_config(tmp_path, {"workspaces": {"alias": 123}}))

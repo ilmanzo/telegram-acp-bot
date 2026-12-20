@@ -107,6 +107,43 @@ def save_prompt_message_id(path: Path, session_id: str, message_id: int | None) 
     _write_json_atomic(path, payload)
 
 
+def save_quick_replies(path: Path, session_id: str, buttons: list[dict[str, str]]) -> None:
+    """Persist pending follow-up suggestion buttons for an ACP session."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = _load_raw_state(path)
+    payload = _state_payload(existing)
+    raw_qr = existing.get("quick_replies")
+    quick_replies = dict(raw_qr) if isinstance(raw_qr, dict) else {}
+    if buttons:
+        quick_replies[session_id] = buttons
+    else:
+        quick_replies.pop(session_id, None)
+    payload.pop("quick_replies", None)
+    if quick_replies:
+        payload["quick_replies"] = quick_replies
+    _write_json_atomic(path, payload)
+
+
+def load_and_clear_quick_replies(path: Path, session_id: str) -> list[dict[str, str]]:
+    """Load and immediately clear pending follow-up buttons for a session."""
+
+    existing = _load_raw_state(path)
+    raw_qr = existing.get("quick_replies")
+    if not isinstance(raw_qr, dict) or session_id not in raw_qr:
+        return []
+    buttons = raw_qr.get(session_id)
+    if not isinstance(buttons, list):
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in buttons:
+        if isinstance(item, dict) and "text" in item:
+            prompt = str(item.get("prompt", item["text"]))
+            cleaned.append({"text": str(item["text"]), "prompt": prompt})
+    save_quick_replies(path, session_id, [])
+    return cleaned
+
+
 def _state_payload(existing: dict[str, object], *, sessions: dict[str, int] | None = None) -> dict[str, object]:
     """Rebuild the state payload from `existing`, dropping anything malformed.
 
@@ -125,6 +162,9 @@ def _state_payload(existing: dict[str, object], *, sessions: dict[str, int] | No
     threads = _clean_int_map(existing.get("threads"))
     if threads:
         payload["threads"] = threads
+    raw_qr = existing.get("quick_replies")
+    if isinstance(raw_qr, dict) and raw_qr:
+        payload["quick_replies"] = raw_qr
     return payload
 
 

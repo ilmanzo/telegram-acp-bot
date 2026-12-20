@@ -6,6 +6,12 @@ PERMISSION_CALLBACK_PREFIX = "perm"
 RESUME_CALLBACK_PREFIX = "resume"
 BUSY_CALLBACK_PREFIX = "busy"
 SCHEDULED_CALLBACK_PREFIX = "scheduled"
+WS_CALLBACK_PREFIX = "ws"
+QR_CALLBACK_PREFIX = "qr"
+WS_GRID_COLUMNS = 2
+QR_GRID_COLUMNS = 2
+MAX_GIT_DIFF_CHARS = 3500
+CALLBACK_DATA_PARTS = 2
 PERMISSION_CALLBACK_PARTS = 3
 RESUME_CALLBACK_PARTS = 3
 BUSY_CALLBACK_PARTS = 2
@@ -31,6 +37,8 @@ BOT_COMMANDS: tuple[tuple[str, str], ...] = (
     ("scheduled", "List and cancel scheduled follow-ups"),
     ("mode", "Show or set activity mode [normal|compact|verbose]"),
     ("yolo", "Show or toggle YOLO mode [on|off]"),
+    ("ws", "Switch workspace via aliases or inline picker [alias]"),
+    ("git", "Run fast git operations [status|diff|log|commit]"),
     ("session", "Show the active session workspace"),
     ("status", "Show agent runtime status (PID, memory, queue)"),
     ("cancel", "Cancel the current agent operation"),
