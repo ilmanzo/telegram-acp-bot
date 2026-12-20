@@ -14,6 +14,8 @@ Please review the latest commit and suggest a fix.
 
 You can also attach images/documents; the bot forwards them to ACP prompt input.
 
+When the agent replies with images or files, each one is sent on its own before the text. If Telegram rejects an image as a photo (for example, too large), the bot sends it as a document instead. If an attachment still cannot be sent, the failure is logged and the text reply is delivered anyway. If a reply cannot be formatted as Markdown, it is sent as plain text split into messages that fit Telegram's length limit.
+
 ## 2. Start or switch sessions with `/new`
 
 Create a session in the default workspace:

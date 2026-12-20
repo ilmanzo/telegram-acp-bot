@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import mimetypes
 import re
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -28,7 +30,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, ParseMode
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -106,6 +108,8 @@ logger = logging.getLogger(__name__)
 APP_NOT_RUNNING_ERROR = "application is not running"
 SCHEDULED_CHAT_BUSY_ERROR = "chat is busy"
 SCHEDULED_PROMPT_TRY_LOCK_TIMEOUT_SECONDS = 1e-9
+# `mimetypes.guess_extension("image/jpeg")` is ".jpe" on some platforms and Python versions.
+_IMAGE_EXTENSION_OVERRIDES = {"image/jpeg": "jpg"}
 SCHEDULED_MISSING_ANCHOR_ERROR = "scheduled task is missing an anchor message"
 SCHEDULED_TASK_PREVIEW_MAX_CHARS = 72
 SCHEDULE_COMMAND_MIN_ARGS = 2
@@ -1916,19 +1920,16 @@ class TelegramBridge:
     @staticmethod
     async def _reply_markdown_message(message: Message, *, text: str) -> Message | None:
         first_message: Message | None = None
-        try:
-            for chunk_text, chunk_entities in TelegramBridge._render_markdown_chunks(text):
-                if chunk_entities:
-                    try:
-                        sent_message = await message.reply_text(chunk_text, entities=chunk_entities)
-                    except TelegramError:
-                        sent_message = await message.reply_text(chunk_text)
-                else:
+        for chunk_text, chunk_entities in TelegramBridge._render_markdown_chunks_or_plain(text):
+            if chunk_entities:
+                try:
+                    sent_message = await message.reply_text(chunk_text, entities=chunk_entities)
+                except TelegramError:
                     sent_message = await message.reply_text(chunk_text)
-                if first_message is None:
-                    first_message = sent_message
-        except (RuntimeError, ValueError, TypeError):
-            return await message.reply_text(text)
+            else:
+                sent_message = await message.reply_text(chunk_text)
+            if first_message is None:
+                first_message = sent_message
         return first_message
 
     @staticmethod
@@ -1944,6 +1945,20 @@ class TelegramBridge:
                 continue
             rendered_chunks.append((chunk_text, None))
         return rendered_chunks
+
+    @staticmethod
+    def _render_markdown_chunks_or_plain(text: str) -> list[tuple[str, list[MessageEntity] | None]]:
+        """Render `text` as Telegram entities, or as plain chunks when rendering fails.
+
+        Plain chunks obey the same UTF-16 limit as rendered ones, so a long reply is
+        split instead of being rejected by Telegram as too long.
+        """
+        try:
+            return TelegramBridge._render_markdown_chunks(text)
+        except (RuntimeError, ValueError, TypeError):
+            logger.warning("Markdown rendering failed; sending plain text", exc_info=True)
+            plain_chunks = split_entities(text, [], max_utf16_len=TELEGRAM_MAX_UTF16_MESSAGE_LENGTH)
+            return [(chunk_text, None) for chunk_text, _ in plain_chunks]
 
     @staticmethod
     async def _send_rendered_chunks_to_chat(
@@ -2031,20 +2046,10 @@ class TelegramBridge:
         reply_markup: InlineKeyboardMarkup | None = None,
         reply_to_message_id: int | None = None,
     ) -> Message | None:
-        try:
-            chunks = TelegramBridge._render_markdown_chunks(text)
-        except (RuntimeError, ValueError, TypeError):
-            return await TelegramBridge._send_chat_message(
-                bot=bot,
-                chat_id=chat_id,
-                text=text,
-                reply_markup=reply_markup,
-                reply_to_message_id=reply_to_message_id,
-            )
         return await TelegramBridge._send_rendered_chunks_to_chat(
             bot=bot,
             chat_id=chat_id,
-            chunks=chunks,
+            chunks=TelegramBridge._render_markdown_chunks_or_plain(text),
             reply_markup=reply_markup,
             reply_to_message_id=reply_to_message_id,
         )
@@ -2270,14 +2275,36 @@ class TelegramBridge:
         return f"{block.kind}:{block.title}"
 
     @staticmethod
+    def _image_filename(mime_type: str) -> str:
+        mime = mime_type.partition(";")[0].strip().lower()
+        extension = _IMAGE_EXTENSION_OVERRIDES.get(mime) or (mimetypes.guess_extension(mime) or ".bin").lstrip(".")
+        return f"agent-image.{extension}"
+
+    @staticmethod
+    def _reply_target_kwargs(reply_to_message_id: int | None) -> dict[str, Any]:
+        if reply_to_message_id is None:
+            return {}
+        return {"reply_to_message_id": reply_to_message_id, "allow_sending_without_reply": True}
+
+    @staticmethod
+    def _decode_base64(data: str, *, what: str) -> bytes | None:
+        try:
+            return base64.b64decode(data)
+        except ValueError:
+            logger.warning("Skipping %s: invalid base64 payload", what)
+            return None
+
+    @staticmethod
     async def _send_image(update: Update, payload: ImagePayload) -> None:
         if update.message is None:
             return
 
-        raw = base64.b64decode(payload.data_base64)
-        extension = "jpg" if payload.mime_type == "image/jpeg" else "bin"
-        input_file = InputFile(BytesIO(raw), filename=f"agent-image.{extension}")
-        await update.message.reply_photo(photo=input_file)
+        message = update.message
+        await TelegramBridge._send_photo_or_document(
+            payload=payload,
+            send_photo=lambda input_file: message.reply_photo(photo=input_file),
+            send_document=lambda input_file: message.reply_document(document=input_file),
+        )
 
     @staticmethod
     async def _send_image_to_chat(
@@ -2287,33 +2314,66 @@ class TelegramBridge:
         reply_to_message_id: int | None,
         payload: ImagePayload,
     ) -> None:
-        raw = base64.b64decode(payload.data_base64)
-        extension = "jpg" if payload.mime_type == "image/jpeg" else "bin"
-        input_file = InputFile(BytesIO(raw), filename=f"agent-image.{extension}")
-        if reply_to_message_id is not None:
-            await bot.send_photo(
-                chat_id=chat_id,
-                photo=input_file,
-                reply_to_message_id=reply_to_message_id,
-                allow_sending_without_reply=True,
-            )
+        reply_kwargs = TelegramBridge._reply_target_kwargs(reply_to_message_id)
+        await TelegramBridge._send_photo_or_document(
+            payload=payload,
+            send_photo=lambda input_file: bot.send_photo(chat_id=chat_id, photo=input_file, **reply_kwargs),
+            send_document=lambda input_file: bot.send_document(chat_id=chat_id, document=input_file, **reply_kwargs),
+        )
+
+    @staticmethod
+    async def _send_photo_or_document(
+        *,
+        payload: ImagePayload,
+        send_photo: Callable[[InputFile], Awaitable[object]],
+        send_document: Callable[[InputFile], Awaitable[object]],
+    ) -> None:
+        """Send an agent image, never raising so the text reply is still delivered.
+
+        Telegram rejects some images as photos (size, dimensions); those are retried as
+        documents. Any other Telegram error (rate limit, network) is logged and the
+        image is dropped. Rate limiting itself is handled by the application's
+        `AIORateLimiter`, which pauses the following text send.
+        """
+        raw = TelegramBridge._decode_base64(payload.data_base64, what="image")
+        if raw is None:
             return
-        await bot.send_photo(chat_id=chat_id, photo=input_file)
+        input_file = InputFile(BytesIO(raw), filename=TelegramBridge._image_filename(payload.mime_type))
+        try:
+            await send_photo(input_file)
+        except BadRequest as exc:
+            logger.warning("Telegram rejected image as photo (%s); sending it as document", exc)
+        except TelegramError:
+            logger.warning("Failed to send image", exc_info=True)
+            return
+        else:
+            return
+        try:
+            await send_document(input_file)
+        except TelegramError:
+            logger.warning("Failed to send image as document", exc_info=True)
+
+    @staticmethod
+    def _file_payload_bytes(payload: FilePayload) -> bytes | None:
+        if payload.text_content is not None:
+            return payload.text_content.encode("utf-8")
+        if payload.data_base64 is not None:
+            return TelegramBridge._decode_base64(payload.data_base64, what=f"file {payload.name!r}")
+        return b""
 
     @staticmethod
     async def _send_file(update: Update, payload: FilePayload) -> None:
         if update.message is None:
             return
 
-        if payload.text_content is not None:
-            raw = payload.text_content.encode("utf-8")
-        elif payload.data_base64 is not None:
-            raw = base64.b64decode(payload.data_base64)
-        else:
-            raw = b""
-
+        raw = TelegramBridge._file_payload_bytes(payload)
+        if raw is None:
+            return
         input_file = InputFile(BytesIO(raw), filename=payload.name)
-        await update.message.reply_document(document=input_file)
+        try:
+            await update.message.reply_document(document=input_file)
+        except TelegramError:
+            logger.warning("Failed to send file %r", payload.name, exc_info=True)
 
     @staticmethod
     async def _send_file_to_chat(
@@ -2323,22 +2383,15 @@ class TelegramBridge:
         reply_to_message_id: int | None,
         payload: FilePayload,
     ) -> None:
-        if payload.text_content is not None:
-            raw = payload.text_content.encode("utf-8")
-        elif payload.data_base64 is not None:
-            raw = base64.b64decode(payload.data_base64)
-        else:
-            raw = b""
-        input_file = InputFile(BytesIO(raw), filename=payload.name)
-        if reply_to_message_id is not None:
-            await bot.send_document(
-                chat_id=chat_id,
-                document=input_file,
-                reply_to_message_id=reply_to_message_id,
-                allow_sending_without_reply=True,
-            )
+        raw = TelegramBridge._file_payload_bytes(payload)
+        if raw is None:
             return
-        await bot.send_document(chat_id=chat_id, document=input_file)
+        input_file = InputFile(BytesIO(raw), filename=payload.name)
+        reply_kwargs = TelegramBridge._reply_target_kwargs(reply_to_message_id)
+        try:
+            await bot.send_document(chat_id=chat_id, document=input_file, **reply_kwargs)
+        except TelegramError:
+            logger.warning("Failed to send file %r", payload.name, exc_info=True)
 
     @staticmethod
     async def _send_chat_message(  # noqa: PLR0913

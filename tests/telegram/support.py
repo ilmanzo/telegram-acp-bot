@@ -102,6 +102,8 @@ class DummyMessage:
         self.fail_entities = False
         self.photos: list[object] = []
         self.documents: list[object] = []
+        self.photo_error: Exception | None = None
+        self.document_error: Exception | None = None
 
     async def reply_text(self, text: str, **kwargs: object) -> SimpleNamespace:
         if self.fail_markdown and kwargs.get("parse_mode") is not None:
@@ -117,9 +119,13 @@ class DummyMessage:
         return reply
 
     async def reply_photo(self, *, photo: object) -> None:
+        if self.photo_error is not None:
+            raise self.photo_error
         self.photos.append(photo)
 
     async def reply_document(self, *, document: object) -> None:
+        if self.document_error is not None:
+            raise self.document_error
         self.documents.append(document)
 
 
@@ -143,6 +149,8 @@ class DummyBot:
         self.edited_messages: list[dict[str, object]] = []
         self.deleted_message_ids: list[tuple[int, int]] = []
         self.reactions: list[dict[str, object]] = []
+        self.photo_error: Exception | None = None
+        self.document_error: Exception | None = None
 
     async def send_chat_action(self, chat_id: int, action: str) -> None:
         self.actions.append((chat_id, action))
@@ -157,12 +165,16 @@ class DummyBot:
         return msg
 
     async def send_photo(self, **kwargs: object) -> SimpleNamespace:
+        if self.photo_error is not None:
+            raise self.photo_error
         self.sent_photos.append(kwargs)
         msg = SimpleNamespace(message_id=self._next_message_id)
         self._next_message_id += 1
         return msg
 
     async def send_document(self, **kwargs: object) -> SimpleNamespace:
+        if self.document_error is not None:
+            raise self.document_error
         self.sent_documents.append(kwargs)
         msg = SimpleNamespace(message_id=self._next_message_id)
         self._next_message_id += 1
