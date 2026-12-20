@@ -11,6 +11,7 @@ The bot entrypoint is `telegram-acp-bot`.
 - `--telegram-token`
   Default: {term}`TELEGRAM_BOT_TOKEN`.
   Required if {term}`TELEGRAM_BOT_TOKEN` is not set.
+  The value is visible in `ps`; prefer the environment variable. See {ref}`token-hygiene`.
 
 - `--agent-command`
   Default: {term}`ACP_AGENT_COMMAND`.

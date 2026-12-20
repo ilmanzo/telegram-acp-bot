@@ -27,6 +27,7 @@ from telegram_acp_bot.core.session_registry import SessionRegistry
 from telegram_acp_bot.core.workspace_roots import is_within_roots, join_roots, resolve_roots, split_roots
 from telegram_acp_bot.logging_context import configure_logging
 from telegram_acp_bot.mcp.state import CHANNEL_WORKSPACE_ROOTS_ENV, STATE_FILE_ENV, TOKEN_ENV, default_state_file
+from telegram_acp_bot.redaction import redact_argv, register_secret
 from telegram_acp_bot.register_commands import add_register_commands_subparser
 from telegram_acp_bot.scheduled_tasks import (
     ACP_SCHEDULED_TASKS_DB_ENV,
@@ -440,13 +441,13 @@ def _run_bot_loop(
             if restart_command_parts is not None:
                 logging.info(
                     "Restart requested via Telegram command. Re-execing restart command: %s",
-                    restart_command_parts,
+                    redact_argv(restart_command_parts),
                 )
                 os.execvp(restart_command_parts[0], restart_command_parts)
             # TODO: Drop manual re-exec when uv can natively watch local package code and
             # restart commands for this workflow. Tracking: astral-sh/uv#9652.
             argv = [sys.executable, *sys.argv]
-            logging.info("Restart requested via Telegram command. Re-execing: %s", argv)
+            logging.info("Restart requested via Telegram command. Re-execing: %s", redact_argv(argv))
             os.execv(sys.executable, argv)
         except OSError:
             logging.exception("Failed to re-exec process after /restart")
@@ -525,6 +526,7 @@ def main(args: list[str] | None = None) -> int:
         return opts.func(opts)
 
     log_level = os.getenv("ACP_LOG_LEVEL") or config_data.get("acp", {}).get("log_level", "INFO")
+    register_secret(opts.telegram_token)
     configure_logging(
         level=getattr(logging, str(log_level).upper(), logging.INFO),
         log_format=opts.log_format,

@@ -11,6 +11,8 @@ from typing import Any, Protocol, cast
 from rich.logging import RichHandler
 from rich.markup import escape
 
+from telegram_acp_bot.redaction import RedactingFilter
+
 _CONTEXT_FIELDS = ("chat_id", "session_id", "prompt_cycle_id")
 _MISSING = "-"
 LOG_TEXT_PREVIEW_MAX_CHARS = 160
@@ -47,6 +49,7 @@ def configure_logging(
             omit_repeated_times=False,
         )
         handler.setFormatter(_RichTextFormatter())
+    handler.addFilter(RedactingFilter())
     _install_log_record_factory()
     root_logger = logging.getLogger()
     if replace_handlers:

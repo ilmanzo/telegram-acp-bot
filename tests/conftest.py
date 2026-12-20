@@ -21,3 +21,9 @@ def isolate_home_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     xdg_config_home.mkdir()
     monkeypatch.setenv("HOME", str(home_dir))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config_home))
+
+
+@pytest.fixture(autouse=True)
+def isolate_redaction_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep secrets registered by one test from redacting log output in another."""
+    monkeypatch.setattr("telegram_acp_bot.redaction._SECRETS", set())

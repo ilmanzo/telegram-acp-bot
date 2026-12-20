@@ -72,6 +72,8 @@ On startup the bot (and the standalone `register-commands` entrypoint) also read
 ```{glossary}
 TELEGRAM_BOT_TOKEN
   Telegram bot token (from BotFather). Required unless set via config file or `--telegram-token`.
+  Prefer this variable (or the config file) over `--telegram-token`: command-line arguments are visible to
+  other local users in `ps` and in shell history. See {ref}`token-hygiene`.
 
 TELEGRAM_ALLOWED_USER_IDS
   Comma-separated allowlist of Telegram numeric user IDs.
@@ -259,6 +261,21 @@ TELEGRAM_BOT_TOKEN=123456:abc telegram-acp-bot --config ./telegram-acp-bot.json
 ```
 
 The environment variable wins over the config file for `bot_token`, so you can rotate the token without touching the file.
+
+(token-hygiene)=
+## Keeping the bot token out of logs
+
+The bot masks the Telegram token (as `<redacted>`) before it writes logs:
+
+- The restart messages logged on `/restart` hide the value of `--telegram-token` (also in the
+  `--telegram-token=VALUE` form and as an abbreviated flag), `NAME=value` arguments whose name contains
+  `TOKEN`, `SECRET` or `PASSWORD`, and any occurrence of the configured token in the restart command.
+- Every log handler configured by the bot also masks the configured token and Telegram `bot<token>` URL
+  segments in messages and tracebacks. `httpx` request lines, which contain such URLs, are additionally
+  kept at warning level.
+
+Redaction cannot hide the token from `ps`, shell history or a service manager's unit file. Set
+{term}`TELEGRAM_BOT_TOKEN` in the environment, a `.env` file or the config file instead of passing `--telegram-token`.
 
 ## MCP behavior
 

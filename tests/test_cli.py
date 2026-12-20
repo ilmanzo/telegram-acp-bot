@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import runpy
 import subprocess
@@ -1045,3 +1046,70 @@ def test_broken_workspace_roots_env_does_not_break_help(monkeypatch, capsys):
         main(["--help"])
     assert exc_info.value.code == 0
     assert "--workspace-roots" in capsys.readouterr().out
+
+
+_LEAKY_TOKEN = "123456:SECRET-token_value"
+
+
+def _run_restart(mocker, *, argv, restart_command=None, sys_argv=None):
+    mocker.patch("telegram_acp_bot.configure_logging")
+    mocker.patch("telegram_acp_bot.run_polling", return_value=RESTART_EXIT_CODE)
+    mocker.patch("telegram_acp_bot.os.execvp", side_effect=OSError("execvp failed"))
+    mocker.patch("telegram_acp_bot.os.execv", side_effect=OSError("exec failed"))
+    mocker.patch("telegram_acp_bot.sys.executable", "/usr/bin/python3")
+    if sys_argv is not None:
+        mocker.patch("telegram_acp_bot.sys.argv", sys_argv)
+    args = [*argv, "--agent-command", "agent"]
+    if restart_command is not None:
+        args += ["--restart-command", restart_command]
+    return main(args)
+
+
+@pytest.mark.parametrize(
+    "token_args",
+    [
+        ["--telegram-token", _LEAKY_TOKEN],
+        [f"--telegram-token={_LEAKY_TOKEN}"],
+        ["--telegram-t", _LEAKY_TOKEN],
+        [f"--telegram-t={_LEAKY_TOKEN}"],
+    ],
+)
+def test_restart_does_not_log_token_from_sys_argv(mocker, caplog, token_args):
+    caplog.set_level(logging.INFO)
+    _run_restart(mocker, argv=token_args, sys_argv=["telegram-acp-bot", *token_args, "--agent-command", "agent"])
+    assert "Re-execing" in caplog.text
+    assert _LEAKY_TOKEN not in caplog.text
+    assert "SECRET-token" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "restart_command",
+    [
+        f"uv run telegram-acp-bot --telegram-token {_LEAKY_TOKEN}",
+        f"uv run telegram-acp-bot --telegram-token={_LEAKY_TOKEN}",
+        f"env TELEGRAM_BOT_TOKEN={_LEAKY_TOKEN} uv run telegram-acp-bot",
+        f"sh -c 'echo {_LEAKY_TOKEN}'",
+    ],
+)
+def test_restart_does_not_log_token_from_restart_command(mocker, caplog, restart_command):
+    caplog.set_level(logging.INFO)
+    _run_restart(mocker, argv=["--telegram-token", _LEAKY_TOKEN], restart_command=restart_command)
+    assert "Re-execing restart command" in caplog.text
+    assert _LEAKY_TOKEN not in caplog.text
+    assert "SECRET-token" not in caplog.text
+
+
+def test_restart_still_execs_with_real_token(mocker):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=RESTART_EXIT_CODE)
+    mock_execvp = mocker.patch("telegram_acp_bot.os.execvp", side_effect=OSError("execvp failed"))
+    main(
+        [
+            "--telegram-token",
+            _LEAKY_TOKEN,
+            "--agent-command",
+            "agent",
+            "--restart-command",
+            f"uv run x --telegram-token {_LEAKY_TOKEN}",
+        ]
+    )
+    mock_execvp.assert_called_once_with("uv", ["uv", "run", "x", "--telegram-token", _LEAKY_TOKEN])
