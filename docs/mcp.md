@@ -114,6 +114,8 @@ The first version intentionally supports only standard Telegram reaction emoji. 
 
 `schedule_task` stores a one-shot deferred follow-up for the current chat. It supports two styles of time input. For absolute times, the agent can pass `run_at` as an ISO timestamp with an explicit timezone offset. For relative requests such as “in 10 minutes” or “in 30 seconds”, the preferred form is a delay input like `delay_minutes=10` or `delay_seconds=30`. That keeps the tool call simple and avoids making the agent compute a wall-clock timestamp for short delays. Both styles are limited to 365 days from now (the total of `delay_seconds`, `delay_minutes` and `delay_hours`, or the `run_at` timestamp); anything further out, or outside the supported date range, returns `{"ok": false, "error": ...}`.
 
+The tool also refuses a `run_at` in the past (a delay of zero means "run now"), texts over 4000 characters, tasks beyond the per-chat cap ({term}`ACP_MAX_SCHEDULED_TASKS_PER_CHAT`), and a `prompt_agent` task while a scheduled prompt of the same chat is running. All of these return `{"ok": false, "error": ...}`. See {ref}`scheduling-limits`.
+
 A typical relative scheduling call looks like this:
 
 ```text

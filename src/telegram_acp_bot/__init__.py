@@ -30,7 +30,9 @@ from telegram_acp_bot.mcp.state import CHANNEL_WORKSPACE_ROOTS_ENV, STATE_FILE_E
 from telegram_acp_bot.redaction import redact_argv, register_secret
 from telegram_acp_bot.register_commands import add_register_commands_subparser
 from telegram_acp_bot.scheduled_tasks import (
+    ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV,
     ACP_SCHEDULED_TASKS_DB_ENV,
+    DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT,
     ScheduledTaskRunner,
     ScheduledTaskScheduler,
     ScheduledTaskStore,
@@ -173,6 +175,15 @@ def get_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--max-scheduled-tasks-per-chat",
+        default=None,
+        type=_positive_int,
+        help=(
+            "Maximum number of pending or running scheduled tasks per chat. "
+            f"Default: {ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV} or {DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT}."
+        ),
+    )
+    parser.add_argument(
         "--restart-command",
         default=os.getenv("ACP_RESTART_COMMAND", ""),
         help="Optional command used by /restart to relaunch the bot (e.g. 'uv run telegram-acp-bot').",
@@ -204,11 +215,12 @@ def get_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _default_mcp_servers(
+def _default_mcp_servers(  # noqa: PLR0913
     *,
     telegram_token: str,
     state_file: Path,
     scheduled_tasks_db: Path,
+    max_scheduled_tasks_per_chat: int = DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT,
     workspace_roots: Sequence[Path] = (),
     extra_servers: dict[str, Any] | None = None,
 ) -> tuple[McpServerStdio | HttpMcpServer, ...]:
@@ -228,6 +240,7 @@ def _default_mcp_servers(
             EnvVariable(name=TOKEN_ENV, value=telegram_token),
             EnvVariable(name=STATE_FILE_ENV, value=str(state_file)),
             EnvVariable(name=ACP_SCHEDULED_TASKS_DB_ENV, value=str(scheduled_tasks_db)),
+            EnvVariable(name=ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, value=str(max_scheduled_tasks_per_chat)),
             EnvVariable(name=CHANNEL_WORKSPACE_ROOTS_ENV, value=join_roots(workspace_roots)),
         ],
     )
@@ -287,6 +300,8 @@ def _apply_config_file_defaults(
         updates["acp_stdio_limit"] = int(acp_cfg["stdio_limit"])
     if not os.getenv(CONNECT_TIMEOUT_ENV) and "connect_timeout" in acp_cfg:
         updates["acp_connect_timeout"] = float(acp_cfg["connect_timeout"])
+    if not os.getenv(ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV) and "max_scheduled_tasks_per_chat" in acp_cfg:
+        updates["max_scheduled_tasks_per_chat"] = int(acp_cfg["max_scheduled_tasks_per_chat"])
 
     if updates:
         _set_parser_defaults(parser, updates)
@@ -306,7 +321,7 @@ def _set_parser_defaults(parser: argparse.ArgumentParser, updates: dict[str, obj
 
 
 def _resolve_numeric_settings(parser: argparse.ArgumentParser, opts: argparse.Namespace) -> None:
-    """Fill in ``acp_stdio_limit`` and ``acp_connect_timeout`` after parsing.
+    """Fill in ``acp_stdio_limit``, ``acp_connect_timeout`` and ``max_scheduled_tasks_per_chat`` after parsing.
 
     Precedence is CLI flag > environment variable > config file > built-in default.
     The environment is read here, not while building the parser, so a malformed value
@@ -321,6 +336,13 @@ def _resolve_numeric_settings(parser: argparse.ArgumentParser, opts: argparse.Na
             "acp.connect_timeout",
             _positive_finite_float,
             DEFAULT_CONNECT_TIMEOUT,
+        ),
+        (
+            "max_scheduled_tasks_per_chat",
+            ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV,
+            "acp.max_scheduled_tasks_per_chat",
+            _positive_int,
+            DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT,
         ),
     )
     for dest, env_name, config_key, parse, default in settings:
@@ -552,6 +574,7 @@ def main(args: list[str] | None = None) -> int:
         telegram_token=opts.telegram_token,
         state_file=channel_state_file,
         scheduled_tasks_db=scheduled_tasks_db,
+        max_scheduled_tasks_per_chat=opts.max_scheduled_tasks_per_chat,
         workspace_roots=workspace_roots,
         extra_servers=config_data.get("mcp_servers"),
     )
@@ -576,7 +599,7 @@ def main(args: list[str] | None = None) -> int:
         connect_timeout=opts.acp_connect_timeout,
         workspace_roots=workspace_roots,
     )
-    scheduled_task_store = ScheduledTaskStore(scheduled_tasks_db)
+    scheduled_task_store = ScheduledTaskStore(scheduled_tasks_db, max_tasks_per_chat=opts.max_scheduled_tasks_per_chat)
     bridge = TelegramBridge(config=config, agent_service=service, scheduled_task_store=scheduled_task_store)
     scheduler = ScheduledTaskScheduler(
         store=scheduled_task_store,

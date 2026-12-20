@@ -60,9 +60,10 @@ from telegram_acp_bot.scheduled_tasks import (
     ScheduledTask,
     ScheduledTaskDeferredError,
     ScheduledTaskExecutionError,
+    ScheduledTaskRejectedError,
     ScheduledTaskStore,
 )
-from telegram_acp_bot.scheduled_tasks.store import parse_utc_timestamp, utc_now
+from telegram_acp_bot.scheduled_tasks.store import ensure_run_at_not_in_past, parse_utc_timestamp, utc_now
 from telegram_acp_bot.telegram.activity import (
     _ActivityModeHandler,
     _CompactActivityModeHandler,
@@ -329,7 +330,7 @@ class TelegramBridge:
             return
         await update.message.reply_text(text, reply_markup=keyboard)
 
-    async def schedule_prompt(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def schedule_prompt(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:  # noqa: PLR0911
         """Handle `/schedule <time> <prompt>` to queue a deferred agent prompt directly."""
         if not await self._require_access(update):
             return
@@ -350,6 +351,12 @@ class TelegramBridge:
             await self._reply_message(message, SCHEDULE_COMMAND_USAGE)
             return
 
+        try:
+            ensure_run_at_not_in_past(run_at)
+        except ScheduledTaskRejectedError as exc:
+            await self._reply_message(message, f"Could not schedule: {exc}.")
+            return
+
         if message is None:
             return
         anchor_message_id = message.message_id
@@ -367,6 +374,9 @@ class TelegramBridge:
                 prompt_text=prompt_text,
                 run_at=run_at,
             )
+        except ScheduledTaskRejectedError as exc:
+            await self._reply_message(message, f"Could not schedule: {exc}.")
+            return
         except Exception:
             logger.exception("Failed to create scheduled task for chat %s", chat_id)
             await self._reply_message(message, "Could not save scheduled task.")

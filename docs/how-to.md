@@ -192,6 +192,8 @@ Single-line prompts still work too:
 
 If no active session exists when the scheduled time arrives, the bot will report that the task could not be run automatically.
 
+The bot refuses a time in the past, a prompt over 4000 characters, and a new task when the chat already has the maximum number of pending or running tasks (20 by default, set by {term}`ACP_MAX_SCHEDULED_TASKS_PER_CHAT`). The reply names the limit, for example `Could not schedule: this chat already has 20 pending or running scheduled tasks (limit 20); cancel some with /scheduled or wait for them to run.` See {ref}`scheduling-limits`.
+
 ## 9. Inspect and cancel scheduled follow-ups
 
 When the agent schedules a deferred follow-up, you can inspect the pending work directly from Telegram:

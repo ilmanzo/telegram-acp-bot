@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from telegram_acp_bot.scheduled_tasks import ScheduledTaskStore
+from telegram_acp_bot.scheduled_tasks import MAX_TASK_TEXT_LENGTH, ScheduledTaskStore
+from telegram_acp_bot.scheduled_tasks.models import RUN_AT_PAST_TOLERANCE
 from telegram_acp_bot.telegram.bridge import TelegramBridge
 from telegram_acp_bot.telegram.constants import (
     RESUME_EXPIRED_TEXT,
@@ -2577,6 +2578,90 @@ async def test_schedule_prompt_reports_store_error(tmp_path: Path, mocker):
 
     assert update.message is not None
     assert update.message.replies[-1] == "Could not save scheduled task."
+
+
+def _schedule_bridge(tmp_path: Path, *, max_tasks_per_chat: int = 20) -> tuple[TelegramBridge, ScheduledTaskStore]:
+    store = ScheduledTaskStore(tmp_path / "scheduled.sqlite3", max_tasks_per_chat=max_tasks_per_chat)
+    store.initialize()
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
+        agent_service=EchoAgentService(SessionRegistry()),
+        scheduled_task_store=store,
+    )
+    return bridge, store
+
+
+async def test_schedule_prompt_rejects_timestamp_in_the_past(tmp_path: Path):
+    bridge, store = _schedule_bridge(tmp_path)
+    update = make_update(with_message=True)
+    past = (datetime.now(UTC) - RUN_AT_PAST_TOLERANCE - timedelta(minutes=5)).isoformat()
+
+    await bridge.schedule_prompt(update, make_context(args=[past, "Send", "report"]))
+
+    assert update.message is not None
+    assert "in the past" in update.message.replies[-1]
+    assert store.list_tasks_for_chat(chat_id=TEST_CHAT_ID) == []
+
+
+async def test_schedule_prompt_rejects_natural_language_time_in_the_past(tmp_path: Path):
+    bridge, store = _schedule_bridge(tmp_path)
+    update = make_update(with_message=True)
+
+    await bridge.schedule_prompt(update, make_context(args=["yesterday", "Send", "report"]))
+
+    assert update.message is not None
+    assert "in the past" in update.message.replies[-1]
+    assert store.list_tasks_for_chat(chat_id=TEST_CHAT_ID) == []
+
+
+async def test_schedule_prompt_accepts_zero_delay_as_run_now(tmp_path: Path):
+    bridge, store = _schedule_bridge(tmp_path)
+    update = make_update(with_message=True)
+
+    await bridge.schedule_prompt(update, make_context(args=["0s", "Ping"]))
+
+    assert update.message is not None
+    assert update.message.replies[-1].startswith("Scheduled for ")
+    assert len(store.list_tasks_for_chat(chat_id=TEST_CHAT_ID)) == 1
+
+
+async def test_schedule_prompt_reports_per_chat_limit(tmp_path: Path):
+    bridge, store = _schedule_bridge(tmp_path, max_tasks_per_chat=1)
+    await bridge.schedule_prompt(make_update(with_message=True), make_context(args=["5m", "First"]))
+    update = make_update(with_message=True)
+
+    await bridge.schedule_prompt(update, make_context(args=["5m", "Second"]))
+
+    assert update.message is not None
+    assert "limit 1" in update.message.replies[-1]
+    assert "/scheduled" in update.message.replies[-1]
+    assert len(store.list_tasks_for_chat(chat_id=TEST_CHAT_ID)) == 1
+
+
+async def test_schedule_prompt_reports_text_length_limit(tmp_path: Path):
+    bridge, store = _schedule_bridge(tmp_path)
+    update = make_update(with_message=True)
+
+    await bridge.schedule_prompt(update, make_context(args=["5m", "x" * (MAX_TASK_TEXT_LENGTH + 1)]))
+
+    assert update.message is not None
+    assert str(MAX_TASK_TEXT_LENGTH) in update.message.replies[-1]
+    assert store.list_tasks_for_chat(chat_id=TEST_CHAT_ID) == []
+
+
+async def test_schedule_prompt_is_not_blocked_by_a_running_scheduled_prompt(tmp_path: Path):
+    """The recursion guard only applies to agent-created tasks, never to the user's own `/schedule`."""
+    bridge, store = _schedule_bridge(tmp_path)
+    running = store.create_task(
+        chat_id=TEST_CHAT_ID, anchor_message_id=1, mode="prompt_agent", prompt_text="a", run_at=datetime.now(UTC)
+    )
+    assert store.claim_due_tasks(now=datetime.now(UTC))[0].id == running.id
+    update = make_update(with_message=True)
+
+    await bridge.schedule_prompt(update, make_context(args=["5m", "Follow", "up"]))
+
+    assert update.message is not None
+    assert update.message.replies[-1].startswith("Scheduled for ")
 
 
 def test_parse_schedule_time_seconds():

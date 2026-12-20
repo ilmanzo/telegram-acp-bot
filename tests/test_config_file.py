@@ -38,6 +38,7 @@ def test_load_full_config(tmp_path: Path) -> None:
             "permission_event_output": "off",
             "stdio_limit": 1024,
             "connect_timeout": 15.5,
+            "max_scheduled_tasks_per_chat": 10,
             "log_format": "json",
             "log_level": "DEBUG",
             "activity_mode": "compact",
@@ -134,6 +135,12 @@ def test_acp_stdio_limit_not_integer(tmp_path: Path) -> None:
 def test_acp_stdio_limit_rejects_booleans(tmp_path: Path) -> None:
     with pytest.raises(ConfigFileError, match=r"'acp\.stdio_limit' must be an integer"):
         load_config_file(write_config(tmp_path, {"acp": {"stdio_limit": True}}))
+
+
+@pytest.mark.parametrize("value", ["ten", True, 1.5])
+def test_acp_max_scheduled_tasks_per_chat_not_integer(tmp_path: Path, value: object) -> None:
+    with pytest.raises(ConfigFileError, match=r"'acp\.max_scheduled_tasks_per_chat' must be an integer"):
+        load_config_file(write_config(tmp_path, {"acp": {"max_scheduled_tasks_per_chat": value}}))
 
 
 def test_acp_connect_timeout_not_number(tmp_path: Path) -> None:

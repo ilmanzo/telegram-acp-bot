@@ -15,6 +15,11 @@ import pytest
 
 from telegram_acp_bot import get_version, main
 from telegram_acp_bot.mcp.state import CHANNEL_WORKSPACE_ROOTS_ENV, STATE_FILE_ENV, TOKEN_ENV
+from telegram_acp_bot.scheduled_tasks import (
+    ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV,
+    DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT,
+    ScheduledTaskStore,
+)
 from telegram_acp_bot.telegram.bot import RESTART_EXIT_CODE
 
 CUSTOM_STDIO_LIMIT = 12_345
@@ -25,6 +30,9 @@ CUSTOM_FLAG_STDIO_LIMIT = 77
 DEFAULT_STDIO_LIMIT = 8_388_608
 DEFAULT_CONNECT_TIMEOUT = 30.0
 ARGPARSE_ERROR_EXIT_CODE = 2
+CUSTOM_TASK_LIMIT = 7
+CONFIG_FILE_TASK_LIMIT = 3
+CUSTOM_FLAG_TASK_LIMIT = 11
 
 
 @pytest.fixture(autouse=True)
@@ -678,11 +686,16 @@ def test_main_rejects_blank_explicit_config_path():
 def clean_numeric_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("ACP_STDIO_LIMIT", raising=False)
     monkeypatch.delenv("ACP_CONNECT_TIMEOUT", raising=False)
+    monkeypatch.delenv(ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, raising=False)
 
 
 @pytest.mark.parametrize(
     ("env_name", "value"),
     [
+        (ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, "lots"),
+        (ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, "1.5"),
+        (ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, "0"),
+        (ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, "-2"),
         ("ACP_STDIO_LIMIT", "8M"),
         ("ACP_STDIO_LIMIT", "1.5"),
         ("ACP_STDIO_LIMIT", "0"),
@@ -737,6 +750,8 @@ def test_broken_numeric_env_does_not_break_help_version_or_subcommands(
 @pytest.mark.parametrize(
     ("flag", "value"),
     [
+        ("--max-scheduled-tasks-per-chat", "lots"),
+        ("--max-scheduled-tasks-per-chat", "0"),
         ("--acp-stdio-limit", "8M"),
         ("--acp-stdio-limit", "0"),
         ("--acp-connect-timeout", "nan"),
@@ -783,6 +798,81 @@ def test_main_ignores_empty_numeric_env(mocker, monkeypatch, clean_numeric_env):
     assert main(["--telegram-token", "TOKEN", "--agent-command", "agent"]) == 0
     assert mock_service.call_args.kwargs["stdio_limit"] == DEFAULT_STDIO_LIMIT
     assert mock_service.call_args.kwargs["connect_timeout"] == DEFAULT_CONNECT_TIMEOUT
+
+
+def _task_limit_seen_by_store_and_mcp(mocker, argv: list[str]) -> tuple[int, str]:
+    """Run `main` and return the cap given to the store and the one injected into the MCP server env."""
+    mock_service = mocker.patch("telegram_acp_bot.AcpAgentService")
+    mock_store = mocker.patch("telegram_acp_bot.ScheduledTaskStore", wraps=ScheduledTaskStore)
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+
+    assert main(["--telegram-token", "TOKEN", "--agent-command", "agent", *argv]) == 0
+
+    channel = next(s for s in mock_service.call_args.kwargs["mcp_servers"] if s.name == "telegram-channel")
+    env = {item.name: item.value for item in channel.env}
+    return mock_store.call_args.kwargs["max_tasks_per_chat"], env[ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV]
+
+
+@pytest.mark.usefixtures("clean_numeric_env")
+def test_main_task_limit_defaults_and_reaches_mcp_server(mocker):
+    store_limit, mcp_limit = _task_limit_seen_by_store_and_mcp(mocker, [])
+
+    assert store_limit == DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT
+    assert mcp_limit == str(DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT)
+
+
+@pytest.mark.usefixtures("clean_numeric_env")
+def test_main_task_limit_from_env_reaches_store_and_mcp_server(mocker, monkeypatch):
+    monkeypatch.setenv(ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, str(CUSTOM_TASK_LIMIT))
+
+    store_limit, mcp_limit = _task_limit_seen_by_store_and_mcp(mocker, [])
+
+    assert (store_limit, mcp_limit) == (CUSTOM_TASK_LIMIT, str(CUSTOM_TASK_LIMIT))
+
+
+@pytest.mark.usefixtures("clean_numeric_env")
+def test_main_task_limit_flag_overrides_env(mocker, monkeypatch):
+    monkeypatch.setenv(ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, "lots")  # never parsed: the flag wins
+
+    store_limit, mcp_limit = _task_limit_seen_by_store_and_mcp(
+        mocker, ["--max-scheduled-tasks-per-chat", str(CUSTOM_FLAG_TASK_LIMIT)]
+    )
+
+    assert (store_limit, mcp_limit) == (CUSTOM_FLAG_TASK_LIMIT, str(CUSTOM_FLAG_TASK_LIMIT))
+
+
+@pytest.mark.usefixtures("clean_numeric_env")
+def test_main_task_limit_from_config_file(mocker, tmp_path):
+    mock_service = mocker.patch("telegram_acp_bot.AcpAgentService")
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    config_path = _write_config(
+        tmp_path,
+        {
+            "telegram": {"bot_token": "T"},
+            "acp": {"agent_command": "a", "max_scheduled_tasks_per_chat": CONFIG_FILE_TASK_LIMIT},
+        },
+    )
+
+    assert main(["--config", str(config_path)]) == 0
+
+    channel = next(s for s in mock_service.call_args.kwargs["mcp_servers"] if s.name == "telegram-channel")
+    env = {item.name: item.value for item in channel.env}
+    assert env[ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV] == str(CONFIG_FILE_TASK_LIMIT)
+
+
+@pytest.mark.usefixtures("clean_numeric_env")
+def test_main_rejects_non_positive_config_file_task_limit(mocker, tmp_path, capsys):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    config_path = _write_config(
+        tmp_path,
+        {"telegram": {"bot_token": "T"}, "acp": {"agent_command": "a", "max_scheduled_tasks_per_chat": 0}},
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--config", str(config_path)])
+
+    assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
+    assert "max_scheduled_tasks_per_chat" in capsys.readouterr().err
 
 
 def test_main_rejects_non_finite_config_file_connect_timeout(mocker, monkeypatch, tmp_path, capsys, clean_numeric_env):

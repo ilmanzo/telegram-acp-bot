@@ -107,12 +107,17 @@ def _validate_acp_section(acp: dict[str, Any], path: Path) -> None:
             path,
             f"'acp.activity_mode' must be one of {sorted(_VALID_ACTIVITY_MODES)}, got {acp['activity_mode']!r}",
         )
-    if "stdio_limit" in acp and (isinstance(acp["stdio_limit"], bool) or not isinstance(acp["stdio_limit"], int)):
-        raise _err(path, "'acp.stdio_limit' must be an integer")
+    _validate_integers(acp, path)
     if "connect_timeout" in acp and (
         isinstance(acp["connect_timeout"], bool) or not isinstance(acp["connect_timeout"], (int, float))
     ):
         raise _err(path, "'acp.connect_timeout' must be a number")
+
+
+def _validate_integers(acp: dict[str, Any], path: Path) -> None:
+    for key in ("stdio_limit", "max_scheduled_tasks_per_chat"):
+        if key in acp and (isinstance(acp[key], bool) or not isinstance(acp[key], int)):
+            raise _err(path, f"'acp.{key}' must be an integer")
 
 
 def _validate_workspace_roots(acp: dict[str, Any], path: Path) -> None:

@@ -68,7 +68,31 @@ For short delays, relative time is the preferred path. Requests like “in 30 se
 
 Absolute scheduling is still supported through `run_at`, which must be an ISO timestamp with an explicit timezone offset. That is appropriate for requests such as “at 21:00 UTC” or “tomorrow at 09:00-03:00”.
 
+The MCP tool and `/schedule` reject a `run_at` that is in the past, see {ref}`scheduling-limits`. A delay of zero (`delay_seconds=0`, `0s`) is valid and means "run now".
+
 The MCP tool rejects delays and `run_at` values more than 365 days in the future (`MAX_SCHEDULE_HORIZON` in `telegram_acp_bot.mcp.tools.scheduling`) and timestamps outside the supported date range, so a mistaken huge value fails cleanly instead of being stored.
+
+(scheduling-limits)=
+## Scheduling Limits
+
+Scheduling is open to the agent, so it is bounded. A request over a limit is refused and nothing is stored. The MCP tool returns `{"ok": false, "error": ...}` with the reason, and `/schedule` replies `Could not schedule: ...`. Each message names the limit that was hit.
+
+| Limit | Value | Applies to |
+|---|---|---|
+| Tasks per chat | {term}`ACP_MAX_SCHEDULED_TASKS_PER_CHAT` (default 20) | MCP tool and `/schedule` |
+| Text length | 4000 characters for `prompt_text` and `notify_text` (`MAX_TASK_TEXT_LENGTH`) | MCP tool and `/schedule` |
+| Past `run_at` | at most 30 seconds in the past (`RUN_AT_PAST_TOLERANCE`) | MCP tool and `/schedule` |
+| Furthest `run_at` or delay | 365 days (`MAX_SCHEDULE_HORIZON`) | MCP tool |
+| `prompt_agent` from a scheduled prompt | refused | MCP tool |
+
+- **Tasks per chat.** Only `pending` and `running` tasks count. Finished and cancelled tasks free their slot, so cancelling from `/scheduled` is the way out of a full chat. `/scheduled` lists at most 10 tasks, but **Cancel all** acts on every pending task.
+- **Text length.** Telegram messages are limited to 4096 characters, which already bounds a `/schedule` command and a reminder. 4000 leaves room for the command and time spec.
+- **Past `run_at`.** The 30 second tolerance absorbs clock skew and the delay between the agent reading the clock and the call arriving. A task slightly in the past just runs on the next poll. This is also why a delay of zero works. Natural-language times such as `yesterday` are refused too.
+- **No prompt from a prompt.** A `prompt_agent` task could schedule another `prompt_agent` task, which schedules another, without end. While a `prompt_agent` task of the chat is `running`, the MCP tool refuses new `prompt_agent` tasks for that chat. `notify` tasks are still allowed, because a reminder cannot trigger more agent work. `/schedule` is never blocked by this rule: it is the user's own request, not the agent's.
+
+The per-chat cap, the text length and the recursion rule are enforced in one place, `ScheduledTaskStore.create_task`, inside the same SQLite transaction as the insert. The MCP server runs as a separate process, and this is what keeps simultaneous requests from going over a limit.
+
+The recursion rule has a residual risk. It trusts the `running` status. A task stuck in `running` (for example an agent that hangs) blocks agent-created `prompt_agent` tasks in that chat until it ends. After a crash, such a row is put back to `pending` when the bot starts, see below. The rule also does not stop the agent from asking the user to run `/schedule` itself, which stays a human decision.
 
 ## Session Behavior
 

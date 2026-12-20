@@ -45,6 +45,7 @@ The file must be a JSON object. All keys are optional. Missing keys fall back to
     "permission_event_output": "stdout",
     "stdio_limit": 8388608,
     "connect_timeout": 30,
+    "max_scheduled_tasks_per_chat": 20,
     "log_format": "text",
     "log_level": "INFO",
     "activity_mode": "normal",
@@ -144,6 +145,13 @@ ACP_ACTIVITY_MODE
 ACP_SCHEDULED_TASKS_DB
   Path to the SQLite database used for deferred follow-up tasks.
 
+ACP_MAX_SCHEDULED_TASKS_PER_CHAT
+  Maximum number of scheduled tasks per chat that may be `pending` or `running` at the same time.
+  The cap covers tasks created by the agent through the MCP `schedule_task` tool and by the `/schedule` command; a task that finished or was cancelled no longer counts.
+  A request over the cap is refused with an error that states the limit. See {ref}`scheduling-limits`.
+  Must be a positive integer (default `20`); anything else is rejected at startup with an error naming the variable.
+  The bot passes the value on to the internal MCP server, so you do not set it there yourself.
+
 ACP_TELEGRAM_CHANNEL_ALLOW_PATH
   Enables `path` inputs for the internal MCP `telegram_send_attachment` tool.
   Disabled by default. Set to `1` (or `true`/`yes`/`on`) only when file-path inputs are trusted.
@@ -179,6 +187,7 @@ Key flags that map to config file or environment variable equivalents:
 | `--log-format` | `ACP_LOG_FORMAT` | `acp.log_format` |
 | `--activity-mode` / `-m` | `ACP_ACTIVITY_MODE` | `acp.activity_mode` |
 | `--scheduled-tasks-db` | `ACP_SCHEDULED_TASKS_DB` | `acp.scheduled_tasks_db` |
+| `--max-scheduled-tasks-per-chat` | `ACP_MAX_SCHEDULED_TASKS_PER_CHAT` | `acp.max_scheduled_tasks_per_chat` |
 | `--workspace` | — | `acp.workspace` |
 | `--workspace-roots` | `ACP_WORKSPACE_ROOTS` | `acp.workspace_roots` |
 
@@ -291,6 +300,7 @@ For adding external MCP servers, see {doc}`mcp`.
   Default behavior is disabled, so agents must use `data_base64`.
 - {term}`ACP_TELEGRAM_CHANNEL_STATE_FILE` points to runtime state used to resolve session routing for MCP calls.
 - {term}`ACP_TELEGRAM_BOT_TOKEN` is the token consumed by the MCP server when calling Telegram Bot API.
+- {term}`ACP_MAX_SCHEDULED_TASKS_PER_CHAT` is injected by the bot so the `schedule_task` tool applies the same cap as `/schedule`. When it is missing, the default applies; an invalid value makes the tool return an error.
 - `ACP_TELEGRAM_CHANNEL_WORKSPACE_ROOTS` holds the resolved workspace roots (see {ref}`workspace-roots`), separated by the OS path separator. The bot injects it into the internal MCP server; do not set it yourself. When it is missing or empty, `path` input is refused.
 
 Security notes:

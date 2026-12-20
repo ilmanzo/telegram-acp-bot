@@ -10,8 +10,16 @@ from typing import cast
 from mcp.server.fastmcp import FastMCP
 
 from telegram_acp_bot.mcp.context import resolve_request_context
-from telegram_acp_bot.scheduled_tasks import ACP_SCHEDULED_TASKS_DB_ENV, ScheduledTaskMode, ScheduledTaskStore
-from telegram_acp_bot.scheduled_tasks.store import parse_utc_timestamp
+from telegram_acp_bot.scheduled_tasks import (
+    ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV,
+    ACP_SCHEDULED_TASKS_DB_ENV,
+    DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT,
+    MAX_TASK_TEXT_LENGTH,
+    ScheduledTaskMode,
+    ScheduledTaskRejectedError,
+    ScheduledTaskStore,
+)
+from telegram_acp_bot.scheduled_tasks.store import ensure_run_at_not_in_past, parse_utc_timestamp
 
 MISSING_SCHEDULED_DB_ERROR = f"missing {ACP_SCHEDULED_TASKS_DB_ENV}"
 RUN_AT_OR_DELAY_ERROR = "provide run_at or at least one delay input"
@@ -30,7 +38,10 @@ def register_scheduling_tools(mcp: FastMCP) -> None:
         name="schedule_task",
         description=(
             "Schedule a one-shot deferred follow-up for the current Telegram chat. "
-            "Prefer relative delay inputs for requests such as 'in 30 seconds' or 'in 10 minutes'."
+            "Prefer relative delay inputs for requests such as 'in 30 seconds' or 'in 10 minutes'. "
+            "run_at must not be in the past. Texts are limited to "
+            f"{MAX_TASK_TEXT_LENGTH} characters and each chat has a cap on pending tasks. "
+            "A prompt_agent task cannot be scheduled from inside a scheduled prompt; use notify there."
         ),
     )(schedule_task)
 
@@ -73,14 +84,18 @@ async def schedule_task(  # noqa: PLR0911,PLR0913
         store = load_scheduled_task_store()
     except RuntimeError as exc:
         return fail(str(exc))
-    task = store.create_task(
-        chat_id=context.chat_id,
-        session_id=context.session_id,
-        mode=cast(ScheduledTaskMode, mode),
-        prompt_text=prompt_text,
-        notify_text=notify_text,
-        run_at=run_at_dt,
-    )
+    try:
+        task = store.create_task(
+            chat_id=context.chat_id,
+            session_id=context.session_id,
+            mode=cast(ScheduledTaskMode, mode),
+            prompt_text=prompt_text,
+            notify_text=notify_text,
+            run_at=run_at_dt,
+            from_agent=True,
+        )
+    except ScheduledTaskRejectedError as exc:
+        return fail(str(exc))
     return {
         "ok": True,
         "task_id": task.id,
@@ -97,9 +112,25 @@ def load_scheduled_task_store() -> ScheduledTaskStore:
     db_path_raw = os.getenv(ACP_SCHEDULED_TASKS_DB_ENV, "").strip()
     if not db_path_raw:
         raise RuntimeError(MISSING_SCHEDULED_DB_ERROR)
-    store = ScheduledTaskStore(Path(db_path_raw).expanduser())
+    store = ScheduledTaskStore(Path(db_path_raw).expanduser(), max_tasks_per_chat=load_max_tasks_per_chat())
     store.initialize()
     return store
+
+
+def load_max_tasks_per_chat() -> int:
+    """Read the per-chat task cap injected by the bot, falling back to the default when unset."""
+
+    raw = os.getenv(ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT
+    try:
+        limit = int(raw)
+    except ValueError:
+        limit = 0
+    if limit <= 0:
+        msg = f"{ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV} must be a positive integer, got {raw!r}"
+        raise RuntimeError(msg)
+    return limit
 
 
 def format_scheduled_summary(run_at: datetime) -> str:
@@ -124,6 +155,7 @@ def resolve_run_at(
     now = datetime.now(UTC)
     if run_at is not None:
         parsed = parse_utc_timestamp(run_at)
+        ensure_run_at_not_in_past(parsed, now=now)
         if parsed - now > MAX_SCHEDULE_HORIZON:
             raise ValueError(RUN_AT_TOO_FAR_ERROR)
         return parsed

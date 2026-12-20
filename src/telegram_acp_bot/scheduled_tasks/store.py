@@ -11,7 +11,15 @@ from pathlib import Path
 from typing import NamedTuple, cast
 from uuid import uuid4
 
-from telegram_acp_bot.scheduled_tasks.models import ScheduledTask, ScheduledTaskMode, ScheduledTaskStatus
+from telegram_acp_bot.scheduled_tasks.models import (
+    DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT,
+    MAX_TASK_TEXT_LENGTH,
+    RUN_AT_PAST_TOLERANCE,
+    ScheduledTask,
+    ScheduledTaskMode,
+    ScheduledTaskRejectedError,
+    ScheduledTaskStatus,
+)
 
 SQLITE_FILE_MODE = 0o600
 TIMESTAMP_TIMEZONE_REQUIRED_ERROR = "timestamp must include an explicit timezone offset"
@@ -56,6 +64,21 @@ def parse_utc_timestamp(value: str) -> datetime:
         raise ValueError(TIMESTAMP_OUT_OF_RANGE_ERROR) from None
 
 
+def ensure_run_at_not_in_past(run_at: datetime, *, now: datetime | None = None) -> None:
+    """Raise {py:class}`ScheduledTaskRejectedError` when *run_at* is further in the past than the tolerance allows.
+
+    The tolerance is `RUN_AT_PAST_TOLERANCE`. A "run now" request (a delay of zero) is therefore accepted.
+    """
+
+    reference = utc_now() if now is None else now
+    if run_at < reference - RUN_AT_PAST_TOLERANCE:
+        msg = (
+            f"run_at {run_at.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC is in the past; "
+            "use a future time (or a delay of zero to run now)"
+        )
+        raise ScheduledTaskRejectedError(msg)
+
+
 def format_utc_timestamp(value: datetime) -> str:
     """Serialize a timezone-aware timestamp to an ISO UTC string."""
 
@@ -67,14 +90,24 @@ def format_utc_timestamp(value: datetime) -> str:
 class ScheduledTaskStore:
     """SQLite-backed source of truth for deferred follow-up tasks."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, max_tasks_per_chat: int = DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT) -> None:
+        if max_tasks_per_chat <= 0:
+            msg = f"max_tasks_per_chat must be positive, got {max_tasks_per_chat}"
+            raise ValueError(msg)
         self._path = path
+        self._max_tasks_per_chat = max_tasks_per_chat
 
     @property
     def path(self) -> Path:
         """Return the database path."""
 
         return self._path
+
+    @property
+    def max_tasks_per_chat(self) -> int:
+        """Return the cap on `pending` plus `running` tasks per chat."""
+
+        return self._max_tasks_per_chat
 
     def initialize(self) -> None:
         """Create the database schema if it does not exist yet."""
@@ -139,8 +172,27 @@ class ScheduledTaskStore:
         run_at: datetime,
         prompt_text: str | None = None,
         notify_text: str | None = None,
+        from_agent: bool = False,
     ) -> ScheduledTask:
-        """Insert a new pending deferred task."""
+        """Insert a new pending deferred task, unless a scheduling limit refuses it.
+
+        This is the single choke point for the limits shared by the MCP tool and `/schedule`. The checks and the insert
+        run in one `BEGIN IMMEDIATE` transaction, so concurrent creators, including the MCP server process, cannot
+        overshoot a limit.
+
+        Raises {py:class}`ScheduledTaskRejectedError` when:
+
+        - `prompt_text` or `notify_text` is longer than `MAX_TASK_TEXT_LENGTH`;
+        - *from_agent* is true, *mode* is `prompt_agent` and a `prompt_agent` task of the chat is `running`: the agent
+          is executing a scheduled prompt and must not queue another one (self-amplifying loop). Direct user requests
+          (`from_agent=False`) are not affected, and neither is `notify`;
+        - the chat already has `max_tasks_per_chat` tasks that are `pending` or `running`.
+        """
+
+        for name, text in (("prompt_text", prompt_text), ("notify_text", notify_text)):
+            if text is not None and len(text) > MAX_TASK_TEXT_LENGTH:
+                msg = f"{name} is {len(text)} characters long; the limit is {MAX_TASK_TEXT_LENGTH}"
+                raise ScheduledTaskRejectedError(msg)
 
         created_at = utc_now()
         task = ScheduledTask(
@@ -162,6 +214,10 @@ class ScheduledTaskStore:
             updated_at=created_at,
         )
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if from_agent and mode == "prompt_agent":
+                self._reject_prompt_while_prompt_running(connection, chat_id=chat_id)
+            self._reject_when_chat_is_full(connection, chat_id=chat_id)
             connection.execute(
                 """
                 INSERT INTO scheduled_tasks (
@@ -187,6 +243,33 @@ class ScheduledTaskStore:
                 self._serialize_task(task),
             )
         return task
+
+    @staticmethod
+    def _reject_prompt_while_prompt_running(connection: sqlite3.Connection, *, chat_id: int) -> None:
+        running = connection.execute(
+            "SELECT 1 FROM scheduled_tasks WHERE chat_id = ? AND mode = 'prompt_agent' AND status = 'running' LIMIT 1",
+            (chat_id,),
+        ).fetchone()
+        if running is not None:
+            msg = (
+                "a scheduled prompt is running in this chat, and it cannot schedule another prompt_agent task "
+                "(to prevent endless self-scheduling loops); use mode=notify instead, or ask the user to schedule "
+                "it with /schedule"
+            )
+            raise ScheduledTaskRejectedError(msg)
+
+    def _reject_when_chat_is_full(self, connection: sqlite3.Connection, *, chat_id: int) -> None:
+        active = connection.execute(
+            "SELECT COUNT(*) FROM scheduled_tasks WHERE chat_id = ? AND status IN ('pending', 'running')",
+            (chat_id,),
+        ).fetchone()[0]
+        if active >= self._max_tasks_per_chat:
+            msg = (
+                f"this chat already has {active} pending or running scheduled tasks "
+                f"(limit {self._max_tasks_per_chat}); "
+                "cancel some with /scheduled or wait for them to run"
+            )
+            raise ScheduledTaskRejectedError(msg)
 
     def get_task(self, task_id: str) -> ScheduledTask | None:
         """Return one task by id."""
