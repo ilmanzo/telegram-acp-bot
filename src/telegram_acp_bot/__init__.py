@@ -470,7 +470,13 @@ def _run_bot_loop(
 ) -> int:
     """Poll until normal exit; re-exec the process on restart requests."""
     while True:
-        exit_code = run_polling(config, bridge, scheduler=scheduler)
+        try:
+            exit_code = run_polling(config, bridge, scheduler=scheduler)
+        except Exception:
+            # Logged through the redacting handler: the default excepthook would print the raw token
+            # (for example in telegram.error.InvalidToken).
+            logging.critical("Bot stopped by an unhandled error", exc_info=True)
+            return 1
         if exit_code != RESTART_EXIT_CODE:
             return exit_code
         try:

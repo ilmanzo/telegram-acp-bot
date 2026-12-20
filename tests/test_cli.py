@@ -12,6 +12,7 @@ from importlib import metadata
 from pathlib import Path
 
 import pytest
+from telegram.error import InvalidToken
 
 from telegram_acp_bot import get_version, main
 from telegram_acp_bot.mcp.state import CHANNEL_WORKSPACE_ROOTS_ENV, STATE_FILE_ENV, TOKEN_ENV
@@ -1261,3 +1262,16 @@ def test_invalid_prompt_timeout_in_config_file_names_the_key(mocker, tmp_path, c
 
     assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
     assert "acp.prompt_timeout" in capsys.readouterr().err
+
+
+def test_startup_failure_traceback_does_not_leak_token(mocker, capsys):
+    mocker.patch(
+        "telegram_acp_bot.run_polling",
+        side_effect=InvalidToken(f"The token `{_LEAKY_TOKEN}` was rejected by the server."),
+    )
+    exit_code = main(["--telegram-token", _LEAKY_TOKEN, "--agent-command", "agent", "--allowed-user-id", "1"])
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert exit_code == 1
+    assert "InvalidToken" in output
+    assert _LEAKY_TOKEN not in output
