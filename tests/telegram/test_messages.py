@@ -2065,6 +2065,20 @@ async def test_build_application_installs_handlers():
     assert app.handlers
     assert app.update_processor.max_concurrent_updates > 1
     assert isinstance(app.bot.rate_limiter, AIORateLimiter)
+    assert bridge.on_error in app.error_handlers
+
+
+async def test_on_error_logs_the_error(mocker):
+    bridge = make_bridge()
+    log_error = mocker.patch("telegram_acp_bot.telegram.bridge.logger.error")
+    error = RuntimeError("boom")
+    context = make_context()
+    context.error = error
+
+    await bridge.on_error(None, context)
+
+    log_error.assert_called_once()
+    assert log_error.call_args.kwargs["exc_info"] is error
 
 
 async def test_run_polling(monkeypatch):

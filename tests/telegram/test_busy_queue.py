@@ -1052,6 +1052,220 @@ async def test_on_busy_callback_updates_stored_notification_when_query_edit_fail
     await task_one
 
 
+class FlakyService(BlockingService):
+    """Service whose first prompt raises an unexpected error once released."""
+
+    async def prompt(self, *, chat_id: int, text: str, images=(), files=()) -> AgentReply:
+        if len(self.prompts) == 0:
+            self.prompts.append(text)
+            self._prompt_started.set()
+            await self._prompt_gate.wait()
+            raise DummyListBoomError
+        return await super().prompt(chat_id=chat_id, text=text, images=images, files=files)
+
+
+async def test_unexpected_prompt_error_stops_compact_animation_and_runs_queued_prompt():
+    service = FlakyService()
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace=".", compact_activity=True),
+        agent_service=cast(AgentService, service),
+    )
+    bot = DummyBot()
+    bridge._app = cast(Application, SimpleNamespace(bot=bot))
+    update_one = make_update(chat_id=TEST_CHAT_ID, text="first")
+    update_two = make_update(chat_id=TEST_CHAT_ID, text="second")
+    context = make_context(application=SimpleNamespace(bot=bot))
+
+    task_one = asyncio.create_task(bridge.on_message(update_one, context))
+    await service._prompt_started.wait()
+    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    bridge._compact_status_label[TEST_CHAT_ID] = "Thinking"
+    bridge._ensure_compact_animation(chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID)
+    animation = bridge._compact_status_tasks[TEST_CHAT_ID]
+    await bridge.on_message(update_two, context)
+    service.release()
+
+    with pytest.raises(DummyListBoomError):
+        await task_one
+    await asyncio.gather(*bridge._queue_drain_tasks)
+
+    assert animation.cancelled() or animation.done()
+    assert TEST_CHAT_ID not in bridge._compact_status_tasks
+    assert TEST_CHAT_ID not in bridge._compact_status_msg_id
+    assert service.prompts == ["first", "second"]
+    assert update_two.message.replies[-1] == "done:second"
+    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
+    assert not bridge._chat_prompt_lock(TEST_CHAT_ID).locked()
+
+
+async def test_drain_stranded_prompt_ignores_empty_queue_and_logs_failures(mocker):
+    bridge = make_bridge()
+    bot = DummyBot()
+    log_exception = mocker.patch("telegram_acp_bot.telegram.bridge.logger.exception")
+    mocker.patch.object(bridge, "_drain_prompt_queue", side_effect=DummyListBoomError)
+
+    await bridge._drain_stranded_prompt(chat_id=TEST_CHAT_ID, bot=cast(Bot, bot))
+    log_exception.assert_not_called()
+
+    bridge._pending_prompts_by_chat[TEST_CHAT_ID] = _PendingPrompt(
+        prompt_input=_PromptInput(chat_id=TEST_CHAT_ID, text="queued", images=(), files=()),
+        update=cast(Update, make_update(chat_id=TEST_CHAT_ID, text="queued")),
+        token="queued-token",
+    )
+    await bridge._drain_stranded_prompt(chat_id=TEST_CHAT_ID, bot=cast(Bot, bot))
+
+    log_exception.assert_called_once()
+    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
+    assert not bridge._chat_prompt_lock(TEST_CHAT_ID).locked()
+
+
+async def test_queued_prompt_runs_when_reply_dispatch_fails(mocker):
+    service = BlockingService()
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
+        agent_service=cast(AgentService, service),
+    )
+    bot = DummyBot()
+    bridge._app = cast(Application, SimpleNamespace(bot=bot))
+    update_one = make_update(chat_id=TEST_CHAT_ID, text="first")
+    update_two = make_update(chat_id=TEST_CHAT_ID, text="second")
+    context = make_context(application=SimpleNamespace(bot=bot))
+    original_dispatch_reply = bridge._dispatch_reply
+    dispatches = 0
+
+    async def flaky_dispatch_reply(*, chat_id: int, update: Update, reply: AgentReply) -> None:
+        nonlocal dispatches
+        dispatches += 1
+        if dispatches == 1:
+            raise DummyListBoomError
+        await original_dispatch_reply(chat_id=chat_id, update=update, reply=reply)
+
+    mocker.patch.object(bridge, "_dispatch_reply", side_effect=flaky_dispatch_reply)
+
+    task_one = asyncio.create_task(bridge.on_message(update_one, context))
+    await service._prompt_started.wait()
+    await bridge.on_message(update_two, context)
+    service.release()
+    with pytest.raises(DummyListBoomError):
+        await task_one
+    await asyncio.gather(*bridge._queue_drain_tasks)
+
+    assert service.prompts == ["first", "second"]
+    assert update_two.message.replies[-1] == "done:second"
+    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
+
+
+async def test_restore_pending_prompt_keeps_newer_queued_prompt_and_drops_button():
+    bridge = make_bridge()
+    bot = DummyBot()
+    bridge._app = cast(Application, SimpleNamespace(bot=bot))
+
+    def make_pending(text: str, notify_msg_id: int | None) -> _PendingPrompt:
+        return _PendingPrompt(
+            prompt_input=_PromptInput(chat_id=TEST_CHAT_ID, text=text, images=(), files=()),
+            update=cast(Update, make_update(chat_id=TEST_CHAT_ID, text=text)),
+            token=text,
+            notify_msg_id=notify_msg_id,
+        )
+
+    older = make_pending("older", 7)
+    newer = make_pending("newer", 8)
+
+    await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=older)
+    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID] is older
+    assert bot.edited_reply_markups == []
+
+    bridge._pending_prompts_by_chat[TEST_CHAT_ID] = newer
+    await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=older)
+    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID] is newer
+    assert [edit["message_id"] for edit in bot.edited_reply_markups] == [7]
+
+    await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=make_pending("no-button", None))
+    bridge._app = None
+    await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=older)
+    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID] is newer
+    assert [edit["message_id"] for edit in bot.edited_reply_markups] == [7]
+
+
+async def test_stranded_prompt_runs_when_clearing_busy_button_fails(mocker):
+    class ButtonFailingBot(DummyBot):
+        async def edit_message_text(self, **kwargs: object) -> None:
+            raise DummyListBoomError
+
+    service = BlockingService()
+    service.release()
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
+        agent_service=cast(AgentService, service),
+    )
+    bridge._app = cast(Application, SimpleNamespace(bot=ButtonFailingBot()))
+    log_exception = mocker.patch("telegram_acp_bot.telegram.bridge.logger.exception")
+    update = make_update(chat_id=TEST_CHAT_ID, text="queued")
+    bridge._pending_prompts_by_chat[TEST_CHAT_ID] = _PendingPrompt(
+        prompt_input=_PromptInput(chat_id=TEST_CHAT_ID, text="queued", images=(), files=()),
+        update=cast(Update, update),
+        token="queued-token",
+        notify_msg_id=9,
+    )
+
+    await bridge._drain_stranded_prompt(chat_id=TEST_CHAT_ID, bot=cast(Bot, DummyBot()))
+
+    assert service.prompts == ["queued"]
+    assert update.message.replies[-1] == "done:queued"
+    log_exception.assert_called_once()
+    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
+
+
+async def test_prompt_proceeds_when_typing_action_fails():
+    class TypingFailingBot(DummyBot):
+        async def send_chat_action(self, chat_id: int, action: str) -> None:
+            raise MarkdownFailureError
+
+    bridge = make_bridge()
+    update = make_update(chat_id=TEST_CHAT_ID, text="hello")
+    context = make_context()
+    context.bot = TypingFailingBot()
+
+    await bridge.on_message(update, context)
+
+    assert "hello" in update.message.replies[-1]
+
+
+async def test_message_queued_during_reply_dispatch_runs_afterwards(mocker):
+    service = BlockingService()
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
+        agent_service=cast(AgentService, service),
+    )
+    bot = DummyBot()
+    bridge._app = cast(Application, SimpleNamespace(bot=bot))
+    update_one = make_update(chat_id=TEST_CHAT_ID, text="first")
+    update_two = make_update(chat_id=TEST_CHAT_ID, text="second")
+    context = make_context(application=SimpleNamespace(bot=bot))
+    dispatch_entered = asyncio.Event()
+    release_dispatch = asyncio.Event()
+    original_dispatch_reply = bridge._dispatch_reply
+
+    async def delayed_dispatch_reply(*, chat_id: int, update: Update, reply: AgentReply) -> None:
+        dispatch_entered.set()
+        await release_dispatch.wait()
+        await original_dispatch_reply(chat_id=chat_id, update=update, reply=reply)
+
+    mocker.patch.object(bridge, "_dispatch_reply", side_effect=delayed_dispatch_reply)
+
+    task_one = asyncio.create_task(bridge.on_message(update_one, context))
+    await service._prompt_started.wait()
+    service.release()
+    await dispatch_entered.wait()
+    await bridge.on_message(update_two, context)
+    release_dispatch.set()
+    await task_one
+    await asyncio.gather(*bridge._queue_drain_tasks)
+
+    assert service.prompts == ["first", "second"]
+    assert update_two.message.replies[-1] == "done:second"
+
+
 async def test_log_text_preview_compacts_and_truncates():
     short = log_text_preview("  hola    mundo  ")
     assert short == "hola mundo"

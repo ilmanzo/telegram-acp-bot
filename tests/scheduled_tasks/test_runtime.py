@@ -33,7 +33,7 @@ from telegram_acp_bot.telegram.app import build_application
 from telegram_acp_bot.telegram.bot import AgentService, Application
 from telegram_acp_bot.telegram.bridge import TelegramBridge
 from telegram_acp_bot.telegram.config import make_config
-from tests.telegram.support import TEST_CHAT_ID, DummyBot
+from tests.telegram.support import TEST_CHAT_ID, DummyBot, make_context, make_update
 from tests.telegram.support import DummyMessage as DummyBotMessage
 
 pytestmark = pytest.mark.asyncio
@@ -599,6 +599,45 @@ async def test_bind_pending_scheduled_tasks_logs_and_continues_on_store_error(mo
     await bridge._bind_pending_scheduled_tasks(chat_id=TEST_CHAT_ID, anchor_message_id=ANCHOR_MESSAGE_ID)
 
     log_exception.assert_called_once()
+
+
+async def test_user_message_queued_during_scheduled_prompt_runs_afterwards():
+    class BlockingScheduledService(ScheduledPromptService):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.gate = asyncio.Event()
+
+        async def prompt(self, *, chat_id: int, text: str, images=(), files=()):
+            self.prompt_calls.append((chat_id, text))
+            self.started.set()
+            await self.gate.wait()
+            return SimpleNamespace(text=f"done:{text}", images=(), files=())
+
+    service = BlockingScheduledService()
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."),
+        agent_service=cast(AgentService, service),
+    )
+    bot = DummyBot()
+    bridge._app = cast(Application, SimpleNamespace(bot=bot))
+    update = make_update(chat_id=TEST_CHAT_ID, text="queued")
+
+    scheduled = asyncio.create_task(
+        bridge.execute_scheduled_task(make_task(mode="prompt_agent", prompt_text="scheduled"))
+    )
+    await service.started.wait()
+    await bridge.on_message(update, make_context(application=SimpleNamespace(bot=bot)))
+    assert TEST_CHAT_ID in bridge._pending_prompts_by_chat
+
+    service.gate.set()
+    await scheduled
+    await asyncio.gather(*bridge._queue_drain_tasks)
+
+    assert service.prompt_calls == [(TEST_CHAT_ID, "scheduled"), (TEST_CHAT_ID, "queued")]
+    assert update.message.replies[-1] == "done:queued"
+    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
+    assert not bridge._chat_prompt_lock(TEST_CHAT_ID).locked()
 
 
 async def test_execute_scheduled_prompt_defers_while_chat_is_busy():

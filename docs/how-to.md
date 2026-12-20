@@ -126,6 +126,8 @@ The queued notice is updated to `✅ Sent.` so chat state matches what happened.
 
 If the current task finishes naturally before you press the button, your queued message runs automatically and the button is removed (pressing it after that shows "Already sent." with no side effects).
 
+The same applies when the busy task is a scheduled prompt or when a prompt fails with an unexpected error: once the chat is free again, your queued message runs automatically.
+
 ## 8. Schedule a prompt directly
 
 You can schedule a deferred agent prompt without going through the agent, using `/schedule`. This is useful when the model rejects your request due to quota limits or when you want to queue work for later without starting an agent session first.

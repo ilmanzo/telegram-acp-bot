@@ -132,6 +132,7 @@ class TelegramBridge:
         self._pending_resume_choices_by_chat: dict[int, tuple[ResumableSession, ...]] = {}
         self._chat_prompt_locks: dict[int, asyncio.Lock] = {}
         self._pending_prompts_by_chat: dict[int, _PendingPrompt] = {}
+        self._queue_drain_tasks: set[asyncio.Task[None]] = set()
         self._dequeued_prompts_by_chat: dict[int, _PendingPrompt] = {}
         self._compact_status_msg_id: dict[int, int] = {}
         # Per-chat lock to prevent concurrent sends from creating multiple status messages.
@@ -172,6 +173,12 @@ class TelegramBridge:
         app.add_handler(
             MessageHandler((filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, self.on_message)
         )
+        app.add_error_handler(self.on_error)
+
+    async def on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Log errors that escape every handler so they never pass silently."""
+        del update
+        logger.error("Unhandled error in Telegram handler", exc_info=context.error)
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
@@ -863,12 +870,63 @@ class TelegramBridge:
             await self._queue_busy_prompt(chat_id=chat_id, prompt_input=prompt_input, update=update)
             return
 
-        async with lock:
-            await self._drain_prompt_queue(
+        try:
+            async with lock:
+                await self._drain_prompt_queue(
+                    chat_id=chat_id,
+                    update=update,
+                    bot=context.bot,
+                    prompt_input=prompt_input,
+                )
+        finally:
+            self._schedule_queue_drain(chat_id=chat_id, bot=context.bot)
+
+    def _schedule_queue_drain(self, *, chat_id: int, bot: Bot) -> None:
+        """Run a prompt that is still queued after the chat lock was released.
+
+        The queue is only consumed by `_drain_prompt_queue`, so a lock holder that
+        does not drain it (a scheduled prompt, a failed prompt) must call this.
+        """
+        if chat_id not in self._pending_prompts_by_chat:
+            return
+        task = asyncio.create_task(self._drain_stranded_prompt(chat_id=chat_id, bot=bot))
+        self._queue_drain_tasks.add(task)
+        task.add_done_callback(self._queue_drain_tasks.discard)
+
+    async def _drain_stranded_prompt(self, *, chat_id: int, bot: Bot) -> None:
+        try:
+            async with self._chat_prompt_lock(chat_id):
+                pending = self._pending_prompts_by_chat.pop(chat_id, None)
+                if pending is None:
+                    return
+                await self._clear_busy_button(pending)
+                await self._drain_prompt_queue(
+                    chat_id=chat_id,
+                    update=pending.update,
+                    bot=bot,
+                    prompt_input=pending.prompt_input,
+                )
+        except Exception:
+            logger.exception("Failed to run queued prompt: chat_id=%s", chat_id)
+        finally:
+            self._schedule_queue_drain(chat_id=chat_id, bot=bot)
+
+    async def _restore_pending_prompt(self, *, chat_id: int, pending: _PendingPrompt) -> None:
+        """Put a popped prompt back so the post-lock drain still runs it.
+
+        The queue has one slot and a newer prompt replaces an older one (see
+        `_queue_busy_prompt`), so a prompt queued meanwhile wins and the restored
+        one is dropped, with its *Send now* button removed.
+        """
+        if self._pending_prompts_by_chat.setdefault(chat_id, pending) is pending:
+            return
+        if pending.notify_msg_id is None or self._app is None:
+            return
+        with suppress(TelegramError):
+            await self._app.bot.edit_message_reply_markup(
                 chat_id=chat_id,
-                update=update,
-                context=context,
-                prompt_input=prompt_input,
+                message_id=pending.notify_msg_id,
+                reply_markup=None,
             )
 
     async def _drain_prompt_queue(
@@ -876,42 +934,49 @@ class TelegramBridge:
         *,
         chat_id: int,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        bot: Bot,
         prompt_input: _PromptInput,
     ) -> None:
         current_input = prompt_input
         current_update = update
 
         while True:
-            with bind_log_context(chat_id=chat_id, prompt_cycle_id=current_input.cycle_id):
-                logger.info("Prompt cycle started")
-                reply = await self._request_reply(
-                    update=current_update,
-                    context=context,
-                    prompt_input=current_input,
-                )
-
-            # Pop any pending prompt before sending the reply. A concurrent
-            # on_message for this chat cannot interfere here because the
-            # per-chat lock is still held; new messages observe lock.locked()
-            # and take the queue path.
-            pending = self._pending_prompts_by_chat.pop(chat_id, None)
-            if pending is not None:
-                self._dequeued_prompts_by_chat[chat_id] = pending
-            else:
-                self._dequeued_prompts_by_chat.pop(chat_id, None)
-
+            pending = None
             try:
-                if reply is not None:
-                    await self._dispatch_reply(chat_id=chat_id, update=current_update, reply=reply)
+                try:
                     with bind_log_context(chat_id=chat_id, prompt_cycle_id=current_input.cycle_id):
-                        logger.info("Prompt cycle completed")
-                await self._activity_handler(chat_id=chat_id).clear_chat_state(chat_id=chat_id)
+                        logger.info("Prompt cycle started")
+                        reply = await self._request_reply(
+                            update=current_update,
+                            bot=bot,
+                            prompt_input=current_input,
+                        )
+
+                    # Pop any pending prompt before sending the reply. A concurrent
+                    # on_message for this chat cannot interfere here because the
+                    # per-chat lock is still held; new messages observe lock.locked()
+                    # and take the queue path.
+                    pending = self._pending_prompts_by_chat.pop(chat_id, None)
+                    if pending is not None:
+                        self._dequeued_prompts_by_chat[chat_id] = pending
+                    else:
+                        self._dequeued_prompts_by_chat.pop(chat_id, None)
+
+                    if reply is not None:
+                        await self._dispatch_reply(chat_id=chat_id, update=current_update, reply=reply)
+                        with bind_log_context(chat_id=chat_id, prompt_cycle_id=current_input.cycle_id):
+                            logger.info("Prompt cycle completed")
+                finally:
+                    await self._activity_handler(chat_id=chat_id).clear_chat_state(chat_id=chat_id)
 
                 if pending is None:
                     return
 
                 await self._clear_busy_button(pending)
+            except BaseException:
+                if pending is not None:
+                    await self._restore_pending_prompt(chat_id=chat_id, pending=pending)
+                raise
             finally:
                 self._dequeued_prompts_by_chat.pop(chat_id, None)
 
@@ -1165,20 +1230,23 @@ class TelegramBridge:
         """
         if pending is None or pending.notify_msg_id is None or self._app is None:
             return
-        with suppress(TelegramError):
-            await self._app.bot.edit_message_text(
-                chat_id=pending.prompt_input.chat_id,
-                message_id=pending.notify_msg_id,
-                text=BUSY_SENT_TEXT,
-                reply_markup=None,
-            )
-            return
-        with suppress(TelegramError):
-            await self._app.bot.edit_message_reply_markup(
-                chat_id=pending.prompt_input.chat_id,
-                message_id=pending.notify_msg_id,
-                reply_markup=None,
-            )
+        try:
+            with suppress(TelegramError):
+                await self._app.bot.edit_message_text(
+                    chat_id=pending.prompt_input.chat_id,
+                    message_id=pending.notify_msg_id,
+                    text=BUSY_SENT_TEXT,
+                    reply_markup=None,
+                )
+                return
+            with suppress(TelegramError):
+                await self._app.bot.edit_message_reply_markup(
+                    chat_id=pending.prompt_input.chat_id,
+                    message_id=pending.notify_msg_id,
+                    reply_markup=None,
+                )
+        except Exception:
+            logger.exception("Failed to update busy notification")
 
     async def _update_busy_notification(
         self,
@@ -1234,17 +1302,20 @@ class TelegramBridge:
         self,
         *,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        bot: Bot,
         prompt_input: _PromptInput,
     ) -> AgentReply | None:
         session_context = self._active_session_context(chat_id=prompt_input.chat_id)
         session_id = None if session_context is None else session_context[0]
-        with bind_log_context(
-            chat_id=prompt_input.chat_id,
-            prompt_cycle_id=prompt_input.cycle_id,
-            session_id=session_id,
+        with (
+            bind_log_context(
+                chat_id=prompt_input.chat_id,
+                prompt_cycle_id=prompt_input.cycle_id,
+                session_id=session_id,
+            ),
+            suppress(TelegramError),
         ):
-            await context.bot.send_chat_action(chat_id=prompt_input.chat_id, action=ChatAction.TYPING)
+            await bot.send_chat_action(chat_id=prompt_input.chat_id, action=ChatAction.TYPING)
         source_message_id = getattr(update.message, "message_id", None)
         try:
             await self._set_prompt_message_context(
@@ -2148,6 +2219,7 @@ class TelegramBridge:
                 raise ScheduledTaskExecutionError(message) from exc
         finally:
             lock.release()
+            self._schedule_queue_drain(chat_id=task.chat_id, bot=app.bot)
 
     async def _acquire_scheduled_prompt_lock(self, chat_id: int) -> asyncio.Lock:
         lock = self._chat_prompt_lock(chat_id)
