@@ -1,0 +1,9 @@
+# Keep the build context to what the image needs: pyproject, lock, README, LICENSE and src.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/
+**/__pycache__
+**/*.py[cod]

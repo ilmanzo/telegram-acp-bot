@@ -33,3 +33,6 @@ __pycache__/
 .worktrees/
 .external-worktrees/
 artifacts/
+
+# deployment secrets (copy of deploy/bot.env.example)
+/deploy/bot.env

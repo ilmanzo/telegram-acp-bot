@@ -53,6 +53,9 @@ ACP_AGENT_COMMAND="npx @zed-industries/codex-acp" \
 uvx telegram-acp-bot
 ```
 
+To keep it running, there are a container image (`Dockerfile`, `deploy/compose.yaml`) and a systemd user unit
+(`deploy/systemd/`). See the [deployment guide](https://mgaitan.github.io/telegram-acp-bot/deployment.html).
+
 Current interaction capabilities:
 - `/new [workspace]`, `/resume [N|workspace]`, `/session`, `/cancel`, `/stop`, `/clear`, `/restart [N [workspace]]`
 - Workspaces are confined to `ACP_WORKSPACE_ROOTS` (default: the default workspace); `/new /` or `/new ../..` is refused

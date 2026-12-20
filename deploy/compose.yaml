@@ -1,0 +1,37 @@
+# Compose recipe for telegram-acp-bot. See docs/deployment.md.
+#
+#   cp deploy/bot.env.example deploy/bot.env && chmod 0600 deploy/bot.env   # then edit it
+#   docker compose -f deploy/compose.yaml up -d --build      # or: podman compose ...
+#
+# The image is built from this repository; no image is published yet. To run an agent that needs
+# Node.js or other tools, build a derived image (see docs/deployment.md) and set `image:` to it.
+name: telegram-acp-bot
+
+services:
+  bot:
+    build:
+      context: ..
+    image: telegram-acp-bot:local
+    # The agent starts child processes; a minimal init reaps the ones that outlive their parent.
+    init: true
+    # /restart re-executes the process in place, so the container keeps running.
+    # Restart only when the process dies or the host reboots; `docker compose stop` stays stopped.
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file: bot.env
+    volumes:
+      # State (scheduled-tasks DB), optional config.json and the agent's own login and session data.
+      - bot-home:/home/bot
+      # Where the agent works. Replace with a bind mount such as ./projects:/workspace to share a host directory.
+      - bot-workspace:/workspace
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  bot-home:
+  bot-workspace:

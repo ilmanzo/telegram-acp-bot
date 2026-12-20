@@ -118,6 +118,7 @@ agents.md
 cli.md
 mcp.md
 configuration.md
+deployment.md
 demo.md
 about_the_docs.md
 ../CONTRIBUTING.md

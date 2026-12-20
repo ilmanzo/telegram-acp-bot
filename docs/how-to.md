@@ -295,6 +295,7 @@ Rules to keep in mind:
   and a prompt still running on it is aborted.
 - `/mode` is stored per conversation, so different chats and different topics can use different activity modes.
 
+(logging-and-traceability)=
 ## Logging and traceability
 
 Every application log line includes contextual identifiers:

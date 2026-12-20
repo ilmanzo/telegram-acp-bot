@@ -1,0 +1,54 @@
+# systemd user unit for telegram-acp-bot. See docs/deployment.md.
+#
+#   install -D -m 0644 deploy/systemd/telegram-acp-bot.service ~/.config/systemd/user/telegram-acp-bot.service
+#   install -D -m 0600 deploy/bot.env.example ~/.config/telegram-acp-bot/env   # then edit it
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now telegram-acp-bot
+#   loginctl enable-linger "$USER"   # keep it running without a login session
+#
+# Requires systemd 254 or newer (StateDirectory= in user units) and
+# `uv tool install telegram-acp-bot`, which puts the executable in ~/.local/bin.
+
+[Unit]
+Description=Telegram ACP bot
+Documentation=https://mgaitan.github.io/telegram-acp-bot/deployment.html
+Wants=network-online.target
+After=network-online.target
+# An invalid token makes the bot exit with an error at every start: give up after 5 tries in 5 minutes.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Secrets and settings live here (mode 0600), not in this file. They override Environment= below.
+EnvironmentFile=%h/.config/telegram-acp-bot/env
+# StateDirectory= creates $XDG_STATE_HOME/telegram-acp-bot (~/.local/state/telegram-acp-bot), where
+# the bot keeps its scheduled-tasks SQLite database.
+StateDirectory=telegram-acp-bot
+Environment=XDG_STATE_HOME=%S
+# Workspaces for /new and /resume must be inside these roots. Edit them and --workspace together.
+Environment=ACP_WORKSPACE_ROOTS=%h/workspace
+# The bot reads ./.env from its working directory; keep that away from a ~/.env of yours.
+WorkingDirectory=%S/telegram-acp-bot
+ExecStart=%h/.local/bin/telegram-acp-bot --workspace %h/workspace
+# /restart re-executes the process in place (same PID), so systemd does not see it.
+# Only a crash or a failed re-exec (exit 1) is restarted; a stop (exit 0) stays stopped.
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+
+# Hardening that works in a user manager without privileges. Deliberately left out because they break
+# the agent: ProtectHome and ProtectSystem=strict (it must write to your home), MemoryDenyWriteExecute
+# (Node JIT) and RestrictNamespaces (agent sandboxes such as bubblewrap).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=default.target
