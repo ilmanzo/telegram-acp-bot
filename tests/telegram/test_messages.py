@@ -830,8 +830,7 @@ async def test_send_helpers_with_no_message():
     image = ImagePayload(data_base64=base64.b64encode(b"img").decode("ascii"), mime_type="image/jpeg")
     file_payload = FilePayload(name="out.txt", text_content="content")
 
-    await TelegramBridge._send_image(update, image)
-    await TelegramBridge._send_file(update, file_payload)
+    await make_bridge()._send_attachments(update, AgentReply(text="", images=(image,), files=(file_payload,)))
 
 
 async def test_reply_activity_block_with_no_message_is_noop():
@@ -854,7 +853,7 @@ async def test_send_file_with_empty_payload():
     update = make_update()
     assert update.message is not None
     payload = FilePayload(name="empty.bin")
-    await TelegramBridge._send_file(update, payload)
+    await Sender.send_file(Sender.reply_to(update.message), payload)
     assert len(update.message.documents) == 1
 
 
@@ -887,7 +886,7 @@ async def test_on_permission_request_compact_reuses_status_message():
     bridge = make_compact_bridge()
     dummy_bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=dummy_bot))
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
 
     request = PermissionRequest(
         chat_id=TEST_CHAT_ID,
@@ -2030,7 +2029,7 @@ async def test_reply_with_no_message_object():
 
 async def test_reply_agent_with_no_message_object():
     update = make_update(with_message=False)
-    await TelegramBridge._reply_agent(update, "x")
+    await TelegramBridge._reply(update, "x")
 
 
 async def test_reply_agent_uses_entities_split_flow(monkeypatch: pytest.MonkeyPatch):
@@ -2038,14 +2037,14 @@ async def test_reply_agent_uses_entities_split_flow(monkeypatch: pytest.MonkeyPa
     assert update.message is not None
 
     entity = bot_module.MarkdownMessageEntity(type="bold", offset=0, length=5)
-    monkeypatch.setattr(bridge_module, "convert", lambda text: (text, [entity]))
+    monkeypatch.setattr(sender_module, "convert", lambda text: (text, [entity]))
     monkeypatch.setattr(
-        bridge_module,
+        sender_module,
         "split_entities",
         lambda text, entities, max_utf16_len: [("hello ", entities), ("world", [])],
     )
 
-    await TelegramBridge._reply_agent(update, "hello world")
+    await TelegramBridge._reply(update, "hello world")
 
     assert update.message.replies == ["hello ", "world"]
     assert "entities" in update.message.reply_kwargs[0]
@@ -2062,9 +2061,9 @@ async def test_reply_agent_falls_back_to_plain_text_on_convert_error(
     def boom(_: str):
         raise RuntimeError
 
-    monkeypatch.setattr(bridge_module, "convert", boom)
+    monkeypatch.setattr(sender_module, "convert", boom)
 
-    await TelegramBridge._reply_agent(update, "*x*")
+    await TelegramBridge._reply(update, "*x*")
 
     assert update.message.reply_kwargs[-1] == {}
     assert update.message.replies[-1] == "*x*"
@@ -2091,9 +2090,9 @@ async def test_reply_agent_falls_back_to_plain_when_convert_fails(
     def boom(_: str):
         raise RuntimeError
 
-    monkeypatch.setattr(bridge_module, "convert", boom)
+    monkeypatch.setattr(sender_module, "convert", boom)
 
-    await TelegramBridge._reply_agent(update, "*x*")
+    await TelegramBridge._reply(update, "*x*")
 
     assert update.message.reply_kwargs[-1] == {}
     assert update.message.replies[-1] == "*x*"
@@ -2104,9 +2103,7 @@ async def test_send_markdown_to_chat_falls_back_to_plain_when_entity_send_fails(
     failing_bot = FailingMarkdownBot()
     bridge._app = cast(Application, SimpleNamespace(bot=failing_bot))
 
-    await TelegramBridge._send_markdown_to_chat(
-        bot=cast(bot_module.Bot, failing_bot), chat_id=TEST_CHAT_ID, text="*bold*"
-    )
+    await Sender.send_markdown_to_chat(bot=cast(bot_module.Bot, failing_bot), chat_id=TEST_CHAT_ID, text="*bold*")
 
     assert len(failing_bot.sent_messages) == 1
     payload = failing_bot.sent_messages[0]
@@ -2117,7 +2114,7 @@ async def test_send_markdown_to_chat_falls_back_to_plain_when_entity_send_fails(
 async def test_send_markdown_to_chat_without_entities_omits_entities_kwarg():
     dummy_bot = DummyBot()
 
-    await TelegramBridge._send_markdown_to_chat(
+    await Sender.send_markdown_to_chat(
         bot=cast(bot_module.Bot, dummy_bot),
         chat_id=TEST_CHAT_ID,
         text="plain text",
@@ -2135,9 +2132,9 @@ async def test_send_markdown_to_chat_falls_back_to_plain_when_convert_fails(monk
     def boom(_: str):
         raise ValueError
 
-    monkeypatch.setattr(bridge_module, "convert", boom)
+    monkeypatch.setattr(sender_module, "convert", boom)
 
-    await TelegramBridge._send_markdown_to_chat(
+    await Sender.send_markdown_to_chat(
         bot=cast(bot_module.Bot, dummy_bot),
         chat_id=TEST_CHAT_ID,
         text="*bold*",

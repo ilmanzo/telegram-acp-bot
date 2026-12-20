@@ -113,6 +113,7 @@ If you want the quickest tour of what the bot can do, these are good places to s
 
 how-to.md
 deferred_followups.md
+architecture.md
 agents.md
 cli.md
 mcp.md

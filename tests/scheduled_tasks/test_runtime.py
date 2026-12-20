@@ -33,6 +33,7 @@ from telegram_acp_bot.telegram.app import build_application
 from telegram_acp_bot.telegram.bot import AgentService, Application
 from telegram_acp_bot.telegram.bridge import TelegramBridge
 from telegram_acp_bot.telegram.config import make_config
+from telegram_acp_bot.telegram.sender import Sender
 from tests.telegram.support import TEST_CHAT_ID, DummyBot, make_context, make_update
 from tests.telegram.support import DummyMessage as DummyBotMessage
 
@@ -628,16 +629,16 @@ async def test_user_message_queued_during_scheduled_prompt_runs_afterwards():
     )
     await service.started.wait()
     await bridge.on_message(update, make_context(application=SimpleNamespace(bot=bot)))
-    assert TEST_CHAT_ID in bridge._pending_prompts_by_chat
+    assert TEST_CHAT_ID in bridge._prompt_queue.pending_by_chat
 
     service.gate.set()
     await scheduled
-    await asyncio.gather(*bridge._queue_drain_tasks)
+    await asyncio.gather(*bridge._prompt_queue.drain_tasks)
 
     assert service.prompt_calls == [(TEST_CHAT_ID, "scheduled"), (TEST_CHAT_ID, "queued")]
     assert update.message.replies[-1] == "done:queued"
-    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
-    assert not bridge._chat_prompt_lock(TEST_CHAT_ID).locked()
+    assert TEST_CHAT_ID not in bridge._prompt_queue.pending_by_chat
+    assert not bridge._prompt_queue.lock(TEST_CHAT_ID).locked()
 
 
 async def test_execute_scheduled_prompt_defers_while_chat_is_busy():
@@ -649,7 +650,7 @@ async def test_execute_scheduled_prompt_defers_while_chat_is_busy():
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
 
-    lock = bridge._chat_prompt_lock(TEST_CHAT_ID)
+    lock = bridge._prompt_queue.lock(TEST_CHAT_ID)
     await lock.acquire()
     try:
         with pytest.raises(ScheduledTaskDeferredError):
@@ -670,7 +671,7 @@ async def test_execute_scheduled_prompt_defers_when_try_lock_times_out(mocker):
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
     slow_lock = SlowAcquireLock()
-    mocker.patch.object(bridge, "_chat_prompt_lock", return_value=cast(asyncio.Lock, slow_lock))
+    mocker.patch.object(bridge._prompt_queue, "lock", return_value=cast(asyncio.Lock, slow_lock))
 
     with pytest.raises(ScheduledTaskDeferredError):
         await bridge.execute_scheduled_task(make_task(mode="prompt_agent", prompt_text="check again"))
@@ -869,17 +870,9 @@ async def test_send_image_and_file_to_chat_without_reply_target():
     image = ImagePayload(data_base64=base64.b64encode(b"img").decode("ascii"), mime_type="image/jpeg")
     file_payload = FilePayload(name="note.txt", data_base64=base64.b64encode(b"payload").decode("ascii"))
 
-    await TelegramBridge._send_image_to_chat(
-        bot=cast("bot_module.Bot", bot),
-        chat_id=TEST_CHAT_ID,
-        reply_to_message_id=None,
-        payload=image,
-    )
-    await TelegramBridge._send_file_to_chat(
-        bot=cast("bot_module.Bot", bot),
-        chat_id=TEST_CHAT_ID,
-        reply_to_message_id=None,
-        payload=file_payload,
+    await Sender.send_image(Sender.chat(cast("bot_module.Bot", bot), TEST_CHAT_ID, reply_to_message_id=None), image)
+    await Sender.send_file(
+        Sender.chat(cast("bot_module.Bot", bot), TEST_CHAT_ID, reply_to_message_id=None), file_payload
     )
 
     assert "reply_to_message_id" not in bot.sent_photos[-1]
@@ -890,25 +883,16 @@ async def test_send_file_to_chat_uses_empty_payload_when_no_content():
     bot = DummyBot()
     file_payload = FilePayload(name="empty.bin")
 
-    await TelegramBridge._send_file_to_chat(
-        bot=cast(bot_module.Bot, bot),
-        chat_id=TEST_CHAT_ID,
-        reply_to_message_id=None,
-        payload=file_payload,
-    )
+    await Sender.send_file(Sender.chat(cast(bot_module.Bot, bot), TEST_CHAT_ID, reply_to_message_id=None), file_payload)
 
     assert bot.sent_documents[-1]["chat_id"] == TEST_CHAT_ID
 
 
-async def test_send_chat_message_handles_reply_target_with_entities():
+async def test_chat_target_text_handles_reply_target_with_entities():
     bot = DummyBot()
 
-    await TelegramBridge._send_chat_message(
-        bot=cast(bot_module.Bot, bot),
-        chat_id=TEST_CHAT_ID,
-        text="hello",
-        entities=[],
-        reply_to_message_id=ANCHOR_MESSAGE_ID,
+    await Sender.chat(cast(bot_module.Bot, bot), TEST_CHAT_ID, reply_to_message_id=ANCHOR_MESSAGE_ID).text(
+        "hello", entities=[]
     )
 
     assert bot.sent_messages[-1]["reply_to_message_id"] == ANCHOR_MESSAGE_ID

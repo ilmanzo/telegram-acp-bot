@@ -29,6 +29,7 @@ from telegram_acp_bot.telegram import activity as activity_module
 from telegram_acp_bot.telegram import app as app_module
 from telegram_acp_bot.telegram import bot as bot_module
 from telegram_acp_bot.telegram import bridge as bridge_module
+from telegram_acp_bot.telegram import sender as sender_module
 from telegram_acp_bot.telegram.bot import (
     BUSY_CALLBACK_PREFIX,
     BUSY_NOT_QUEUED_TEXT,
@@ -40,6 +41,7 @@ from telegram_acp_bot.telegram.bot import (
     AgentService,
     ChatRequiredError,
     TelegramBridge,
+    _CompactActivityModeHandler,
     _PendingPrompt,
     _PendingResumeChoices,
     _PromptInput,
@@ -47,6 +49,7 @@ from telegram_acp_bot.telegram.bot import (
     make_config,
     run_polling,
 )
+from telegram_acp_bot.telegram.sender import Sender
 
 pytestmark = pytest.mark.asyncio
 
@@ -571,6 +574,10 @@ def make_bridge(*, allowed_ids: set[int] | None = None) -> TelegramBridge:
     return TelegramBridge(config=config, agent_service=EchoAgentService(SessionRegistry()))
 
 
+def compact_handler(bridge: TelegramBridge) -> _CompactActivityModeHandler:
+    return cast(_CompactActivityModeHandler, bridge._activity_handlers["compact"])
+
+
 def make_compact_bridge() -> TelegramBridge:
     config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".", compact_activity=True)
     return TelegramBridge(config=config, agent_service=EchoAgentService(SessionRegistry()))
@@ -640,6 +647,7 @@ __all__ = [
     "RecordingImplicitService",
     "ResumableSession",
     "ResumeService",
+    "Sender",
     "Sequence",
     "SessionRegistry",
     "SimpleNamespace",
@@ -657,6 +665,7 @@ __all__ = [
     "bridge_module",
     "build_application",
     "cast",
+    "compact_handler",
     "log_text_preview",
     "make_bridge",
     "make_compact_bridge",
@@ -667,4 +676,5 @@ __all__ = [
     "pytest",
     "pytestmark",
     "run_polling",
+    "sender_module",
 ]

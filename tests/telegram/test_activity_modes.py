@@ -28,14 +28,14 @@ async def test_compact_on_activity_event_sends_initial_status_message():
     assert len(bot.sent_messages) == 1
     status_text = cast(str, bot.sent_messages[0]["text"])
     assert status_text == "💡 Thinking."
-    assert TEST_CHAT_ID in bridge._compact_status_msg_id
+    assert TEST_CHAT_ID in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_on_activity_event_edits_existing_status_message():
     bridge = make_compact_bridge()
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
     block = AgentActivityBlock(kind="execute", title="Run ls", status="in_progress", text="")
 
     await bridge.on_activity_event(TEST_CHAT_ID, block)
@@ -59,26 +59,26 @@ async def test_compact_on_activity_event_send_failure_is_silent():
 
     await bridge.on_activity_event(TEST_CHAT_ID, block)
 
-    assert TEST_CHAT_ID not in bridge._compact_status_msg_id
+    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_on_activity_event_edit_failure_is_silent():
     bridge = make_compact_bridge()
     bot = FailingEditBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
     block = AgentActivityBlock(kind="think", title="x", status="in_progress", text="")
 
     await bridge.on_activity_event(TEST_CHAT_ID, block)
 
-    assert bridge._compact_status_msg_id[TEST_CHAT_ID] == COMPACT_STATUS_MSG_ID
+    assert compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] == COMPACT_STATUS_MSG_ID
 
 
 async def test_compact_dispatch_reply_edits_status_message():
     bridge = make_compact_bridge()
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
     update = make_update(text="hello")
     reply = AgentReply(text="Final answer.")
 
@@ -88,14 +88,14 @@ async def test_compact_dispatch_reply_edits_status_message():
     assert "Final answer." in cast(str, bot.edited_messages[0]["text"])
     assert update.message is not None
     assert update.message.replies == []
-    assert TEST_CHAT_ID not in bridge._compact_status_msg_id
+    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_dispatch_reply_fallback_on_edit_failure():
     bridge = make_compact_bridge()
     bot = FailingEditBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
     update = make_update(text="hello")
     reply = AgentReply(text="Final answer.")
 
@@ -104,7 +104,7 @@ async def test_compact_dispatch_reply_fallback_on_edit_failure():
     assert (TEST_CHAT_ID, COMPACT_STATUS_MSG_ID) in bot.deleted_message_ids
     assert update.message is not None
     assert "Final answer." in update.message.replies[-1]
-    assert TEST_CHAT_ID not in bridge._compact_status_msg_id
+    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_dispatch_reply_no_status_message_sends_normally():
@@ -125,7 +125,7 @@ async def test_compact_dispatch_reply_empty_text_deletes_status():
     bridge = make_compact_bridge()
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
     update = make_update(text="hello")
     reply = AgentReply(text="")
 
@@ -152,23 +152,23 @@ async def test_compact_dispatch_reply_empty_text_no_status_is_noop():
 
 async def test_finalize_compact_reply_without_app_sends_normally():
     bridge = make_compact_bridge()
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
     update = make_update(text="hello")
 
-    await bridge._finalize_compact_reply(chat_id=TEST_CHAT_ID, update=update, text="Final answer.")
+    await compact_handler(bridge)._finalize(chat_id=TEST_CHAT_ID, update=update, text="Final answer.")
 
     assert update.message is not None
     assert "Final answer." in update.message.replies[-1]
-    assert TEST_CHAT_ID not in bridge._compact_status_msg_id
+    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
 
 
 async def test_clear_compact_status_without_app_is_noop():
     bridge = make_compact_bridge()
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
 
-    await bridge._clear_compact_status(TEST_CHAT_ID)
+    await compact_handler(bridge)._clear_status(TEST_CHAT_ID)
 
-    assert TEST_CHAT_ID not in bridge._compact_status_msg_id
+    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
 
 
 async def test_clear_compact_status_no_status_is_noop():
@@ -176,7 +176,7 @@ async def test_clear_compact_status_no_status_is_noop():
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
 
-    await bridge._clear_compact_status(TEST_CHAT_ID)
+    await compact_handler(bridge)._clear_status(TEST_CHAT_ID)
 
     assert bot.deleted_message_ids == []
 
@@ -190,11 +190,11 @@ async def test_clear_compact_status_delete_failure_is_silent():
 
     bot = DeleteFailBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
 
-    await bridge._clear_compact_status(TEST_CHAT_ID)
+    await compact_handler(bridge)._clear_status(TEST_CHAT_ID)
 
-    assert TEST_CHAT_ID not in bridge._compact_status_msg_id
+    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
 
 
 async def test_compact_live_activity_full_flow():
@@ -223,7 +223,7 @@ async def test_compact_live_activity_full_flow():
 async def test_edit_markdown_in_chat_returns_true_on_success():
 
     bot = DummyBot()
-    result = await TelegramBridge._edit_markdown_in_chat(
+    result = await Sender.edit_markdown_in_chat(
         bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID, text="Hello world"
     )
     assert result is True
@@ -233,7 +233,7 @@ async def test_edit_markdown_in_chat_returns_true_on_success():
 async def test_edit_markdown_in_chat_returns_true_for_text_with_entities():
 
     bot = DummyBot()
-    result = await TelegramBridge._edit_markdown_in_chat(
+    result = await Sender.edit_markdown_in_chat(
         bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID, text="*bold text*"
     )
     assert result is True
@@ -244,7 +244,7 @@ async def test_edit_markdown_in_chat_returns_false_on_multi_chunk():
 
     bot = DummyBot()
     long_text = "word " * 1500
-    result = await TelegramBridge._edit_markdown_in_chat(
+    result = await Sender.edit_markdown_in_chat(
         bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID, text=long_text
     )
     assert result is False
@@ -254,7 +254,7 @@ async def test_edit_markdown_in_chat_returns_false_on_multi_chunk():
 async def test_edit_markdown_in_chat_entity_edit_fails_falls_back_to_plain():
 
     bot = EntityFailingEditBot()
-    result = await TelegramBridge._edit_markdown_in_chat(
+    result = await Sender.edit_markdown_in_chat(
         bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID, text="*bold text*"
     )
     assert result is True
@@ -266,7 +266,7 @@ async def test_edit_markdown_in_chat_treats_not_modified_as_success():
 
     bot = NotModifiedAwareBot()
     sent = await bot.send_message(chat_id=TEST_CHAT_ID, text="Hello")
-    result = await TelegramBridge._edit_markdown_in_chat(
+    result = await Sender.edit_markdown_in_chat(
         bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, message_id=sent.message_id, text="Hello"
     )
     assert result is True
@@ -276,7 +276,7 @@ async def test_edit_markdown_in_chat_treats_not_modified_as_success():
 async def test_edit_markdown_in_chat_returns_false_when_all_entity_edits_fail():
 
     bot = FailingEditBot()
-    result = await TelegramBridge._edit_markdown_in_chat(
+    result = await Sender.edit_markdown_in_chat(
         bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID, text="*bold text*"
     )
     assert result is False
@@ -285,7 +285,7 @@ async def test_edit_markdown_in_chat_returns_false_when_all_entity_edits_fail():
 async def test_edit_markdown_in_chat_returns_false_when_plain_edit_fails():
 
     bot = FailingEditBot()
-    result = await TelegramBridge._edit_markdown_in_chat(
+    result = await Sender.edit_markdown_in_chat(
         bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID, text="Simple text"
     )
     assert result is False
@@ -293,9 +293,9 @@ async def test_edit_markdown_in_chat_returns_false_when_plain_edit_fails():
 
 async def test_edit_markdown_in_chat_convert_error_falls_back_to_plain(mocker):
 
-    mocker.patch("telegram_acp_bot.telegram.bridge.convert", side_effect=RuntimeError("bad"))
+    mocker.patch("telegram_acp_bot.telegram.sender.convert", side_effect=RuntimeError("bad"))
     bot = DummyBot()
-    result = await TelegramBridge._edit_markdown_in_chat(
+    result = await Sender.edit_markdown_in_chat(
         bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID, text="Hello"
     )
     assert result is True
@@ -304,9 +304,9 @@ async def test_edit_markdown_in_chat_convert_error_falls_back_to_plain(mocker):
 
 async def test_edit_markdown_in_chat_convert_error_returns_false_when_edit_fails(mocker):
 
-    mocker.patch("telegram_acp_bot.telegram.bridge.convert", side_effect=RuntimeError("bad"))
+    mocker.patch("telegram_acp_bot.telegram.sender.convert", side_effect=RuntimeError("bad"))
     bot = FailingEditBot()
-    result = await TelegramBridge._edit_markdown_in_chat(
+    result = await Sender.edit_markdown_in_chat(
         bot=cast(Bot, bot), chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID, text="Hello"
     )
     assert result is False
@@ -415,7 +415,7 @@ async def test_verbose_finalize_reply_handles_empty_text_and_empty_chunks(mocker
             source_text="preview",
         ),
     )
-    mocker.patch.object(TelegramBridge, "_render_markdown_chunks", return_value=[])
+    mocker.patch.object(Sender, "render_markdown_chunks", return_value=[])
     assert (
         await handler.finalize_reply(
             chat_id=TEST_CHAT_ID, update=cast(Update, make_update()), text="still empty chunks"
@@ -530,7 +530,7 @@ async def test_verbose_in_progress_preview_helpers_handle_missing_preview(mocker
     handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(chat_id=TEST_CHAT_ID))
     bot = DummyBot()
 
-    mocker.patch.object(TelegramBridge, "_render_markdown_preview_chunk", return_value=None)
+    mocker.patch.object(Sender, "render_markdown_preview_chunk", return_value=None)
 
     assert (
         await handler._edit_in_progress_preview(
@@ -546,21 +546,21 @@ async def test_verbose_in_progress_preview_helpers_handle_missing_preview(mocker
 
 async def test_render_markdown_preview_chunk_handles_empty_and_fallback(mocker):
     short_text = "plain preview"
-    mocker.patch.object(TelegramBridge, "_render_markdown_chunks", side_effect=RuntimeError("boom"))
-    short_preview = TelegramBridge._render_markdown_preview_chunk(short_text)
+    mocker.patch.object(Sender, "render_markdown_chunks", side_effect=RuntimeError("boom"))
+    short_preview = Sender.render_markdown_preview_chunk(short_text)
 
     assert short_preview == (short_text, None)
 
     long_text = "a" * (bot_module.TELEGRAM_MAX_UTF16_MESSAGE_LENGTH + 50)
-    long_preview = TelegramBridge._render_markdown_preview_chunk(long_text)
+    long_preview = Sender.render_markdown_preview_chunk(long_text)
 
     assert long_preview is not None
     assert long_preview[1] is None
     assert long_preview[0].endswith("...")
     assert bot_module.utf16_len(long_preview[0]) <= bot_module.TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
 
-    mocker.patch.object(TelegramBridge, "_render_markdown_chunks", return_value=[])
-    assert TelegramBridge._render_markdown_preview_chunk("ignored") is None
+    mocker.patch.object(Sender, "render_markdown_chunks", return_value=[])
+    assert Sender.render_markdown_preview_chunk("ignored") is None
 
 
 async def test_verbose_completed_event_without_active_message_sends_and_clears():
@@ -605,7 +605,7 @@ async def test_verbose_internal_helpers_cover_remaining_branches(mocker):
             source_text="preview",
         ),
     )
-    mocker.patch.object(TelegramBridge, "_edit_markdown_in_chat", return_value=True)
+    mocker.patch.object(Sender, "edit_markdown_in_chat", return_value=True)
     await handler._apply_block_locked(
         chat_id=TEST_CHAT_ID,
         slot_key="activity:reply",
@@ -635,7 +635,7 @@ async def test_verbose_internal_helpers_cover_remaining_branches(mocker):
     assert "activity:reply" not in handler._messages_by_chat.get(TEST_CHAT_ID, {})
 
     mocked_message = SimpleNamespace(message_id=9)
-    mocker.patch.object(TelegramBridge, "_send_markdown_to_chat", return_value=mocked_message)
+    mocker.patch.object(Sender, "send_markdown_to_chat", return_value=mocked_message)
     await handler._apply_block_locked(
         chat_id=TEST_CHAT_ID,
         slot_key="activity:exec-2",
@@ -666,7 +666,7 @@ async def test_compact_stale_status_cleared_when_reply_is_none():
 
     await bridge.on_message(update, context)
 
-    assert TEST_CHAT_ID not in bridge._compact_status_msg_id
+    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
     assert len(bot.deleted_message_ids) == 1
     assert update.message is not None
     assert "Agent output exceeded ACP stdio limit." in update.message.replies[-1]
@@ -674,7 +674,7 @@ async def test_compact_stale_status_cleared_when_reply_is_none():
 
 async def test_animate_compact_status_returns_when_app_is_missing():
     bridge = make_compact_bridge()
-    await bridge._animate_compact_status(chat_id=TEST_CHAT_ID, message_id=1)
+    await compact_handler(bridge)._animate(chat_id=TEST_CHAT_ID, message_id=1)
 
 
 async def test_compact_rotating_dots_cycle(mocker):
@@ -693,10 +693,10 @@ async def test_compact_rotating_dots_cycle(mocker):
         nonlocal steps
         steps += 1
         if steps >= stop_after_steps:
-            bridge._compact_status_label.pop(TEST_CHAT_ID, None)
+            compact_handler(bridge)._status_label.pop(TEST_CHAT_ID, None)
 
     mocker.patch("telegram_acp_bot.telegram.bridge.asyncio.sleep", side_effect=fake_sleep)
-    await bridge._animate_compact_status(chat_id=TEST_CHAT_ID, message_id=1)
+    await compact_handler(bridge)._animate(chat_id=TEST_CHAT_ID, message_id=1)
 
     texts = [cast(str, bot.sent_messages[0]["text"])] + [cast(str, m["text"]) for m in bot.edited_messages]
     assert texts[0].startswith("💡 Thinking")
@@ -723,8 +723,8 @@ async def test_compact_concurrent_activity_sends_only_one_message():
     )
 
     assert len(bot.sent_messages) == 1, "Only one status message should be created"
-    assert TEST_CHAT_ID in bridge._compact_status_msg_id
-    assert TEST_CHAT_ID in bridge._compact_status_tasks
+    assert TEST_CHAT_ID in compact_handler(bridge)._status_msg_id
+    assert TEST_CHAT_ID in compact_handler(bridge)._status_tasks
 
 
 async def test_compact_live_activity_full_flow_multi_activity():

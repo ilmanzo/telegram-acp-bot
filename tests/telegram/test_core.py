@@ -150,7 +150,7 @@ async def test_compact_permission_request_replaces_status_message_when_edit_fail
     bridge = make_compact_bridge()
     bot = EditFailingBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
 
     await bridge._activity_handler(chat_id=TEST_CHAT_ID).on_permission_request(
         request=PermissionRequest(
@@ -166,7 +166,7 @@ async def test_compact_permission_request_replaces_status_message_when_edit_fail
 
     assert bot.deleted_message_ids == [(TEST_CHAT_ID, COMPACT_STATUS_MSG_ID)]
     assert len(bot.sent_messages) == 1
-    assert bridge._compact_status_msg_id[TEST_CHAT_ID] == 1
+    assert compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] == 1
 
 
 async def test_compact_and_verbose_handlers_return_early_without_app_or_reply_updates():

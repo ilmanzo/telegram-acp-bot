@@ -354,8 +354,8 @@ async def test_on_busy_callback_updates_notification_while_prompt_is_already_deq
     service.release()
     await dispatch_entered.wait()
 
-    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
-    assert bridge._dequeued_prompts_by_chat[TEST_CHAT_ID].token == token
+    assert TEST_CHAT_ID not in bridge._prompt_queue.pending_by_chat
+    assert bridge._prompt_queue.dequeued_by_chat[TEST_CHAT_ID].token == token
 
     callback = DummyCallbackQuery(f"{BUSY_CALLBACK_PREFIX}|{token}")
     update_cb = cast(
@@ -429,7 +429,7 @@ async def test_on_busy_callback_keeps_prompt_queued_when_cancel_returns_false_du
     await bridge.on_busy_callback(update_cb, make_context())
 
     assert callback.answers[-1] == BUSY_STILL_QUEUED_TEXT
-    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID].token == token
+    assert bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID].token == token
     queued_notification_id = 2
     assert all(edit.get("message_id") != queued_notification_id for edit in bot.edited_messages)
 
@@ -587,7 +587,7 @@ async def test_dispatch_reply_failure_clears_dequeued_prompt_state(mocker):
     with pytest.raises(MarkdownFailureError):
         await task_one
 
-    assert TEST_CHAT_ID not in bridge._dequeued_prompts_by_chat
+    assert TEST_CHAT_ID not in bridge._prompt_queue.dequeued_by_chat
 
     callback = DummyCallbackQuery(f"{BUSY_CALLBACK_PREFIX}|{token}")
     update_cb = cast(
@@ -851,7 +851,7 @@ async def test_clear_busy_button_telegram_error_is_swallowed():
 
     # Queue second message - notify_msg_id is None (send failed), but we manually set one
     await bridge.on_message(update_two, context)
-    pending = bridge._pending_prompts_by_chat.get(TEST_CHAT_ID)
+    pending = bridge._prompt_queue.pending_by_chat.get(TEST_CHAT_ID)
     if pending is not None:
         pending.notify_msg_id = 42  # force a non-None id so _clear_busy_button tries to edit
 
@@ -894,7 +894,7 @@ async def test_on_busy_callback_cancel_failure_answers_safely():
     notify_msg_id = 42
     dummy_update = make_update(chat_id=TEST_CHAT_ID, text="hi")
     prompt_input = _PromptInput(chat_id=TEST_CHAT_ID, text="hi", images=(), files=())
-    bridge._pending_prompts_by_chat[TEST_CHAT_ID] = _PendingPrompt(
+    bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID] = _PendingPrompt(
         prompt_input=prompt_input,
         update=cast(Update, dummy_update),
         token=token,
@@ -913,7 +913,7 @@ async def test_on_busy_callback_cancel_failure_answers_safely():
     )
     await bridge.on_busy_callback(update_cb, make_context())
     assert callback.answers[-1] == "Cancel failed."
-    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID].notify_msg_id == notify_msg_id
+    assert bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID].notify_msg_id == notify_msg_id
 
 
 @pytest.mark.parametrize(("mode", "expect_direct_replies"), [("normal", True), ("compact", False), ("verbose", True)])
@@ -1019,7 +1019,7 @@ async def test_on_busy_callback_updates_stored_notification_when_query_edit_fail
     await service._prompt_started.wait()
     await bridge.on_message(update_two, context)
 
-    pending = bridge._pending_prompts_by_chat[TEST_CHAT_ID]
+    pending = bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID]
     token = pending.token
     notify_msg_id = pending.notify_msg_id
     assert notify_msg_id is not None
@@ -1080,45 +1080,45 @@ async def test_unexpected_prompt_error_stops_compact_animation_and_runs_queued_p
 
     task_one = asyncio.create_task(bridge.on_message(update_one, context))
     await service._prompt_started.wait()
-    bridge._compact_status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
-    bridge._compact_status_label[TEST_CHAT_ID] = "Thinking"
-    bridge._ensure_compact_animation(chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID)
-    animation = bridge._compact_status_tasks[TEST_CHAT_ID]
+    compact_handler(bridge)._status_msg_id[TEST_CHAT_ID] = COMPACT_STATUS_MSG_ID
+    compact_handler(bridge)._status_label[TEST_CHAT_ID] = "Thinking"
+    compact_handler(bridge)._ensure_animation(chat_id=TEST_CHAT_ID, message_id=COMPACT_STATUS_MSG_ID)
+    animation = compact_handler(bridge)._status_tasks[TEST_CHAT_ID]
     await bridge.on_message(update_two, context)
     service.release()
 
     with pytest.raises(DummyListBoomError):
         await task_one
-    await asyncio.gather(*bridge._queue_drain_tasks)
+    await asyncio.gather(*bridge._prompt_queue.drain_tasks)
 
     assert animation.cancelled() or animation.done()
-    assert TEST_CHAT_ID not in bridge._compact_status_tasks
-    assert TEST_CHAT_ID not in bridge._compact_status_msg_id
+    assert TEST_CHAT_ID not in compact_handler(bridge)._status_tasks
+    assert TEST_CHAT_ID not in compact_handler(bridge)._status_msg_id
     assert service.prompts == ["first", "second"]
     assert update_two.message.replies[-1] == "done:second"
-    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
-    assert not bridge._chat_prompt_lock(TEST_CHAT_ID).locked()
+    assert TEST_CHAT_ID not in bridge._prompt_queue.pending_by_chat
+    assert not bridge._prompt_queue.lock(TEST_CHAT_ID).locked()
 
 
 async def test_drain_stranded_prompt_ignores_empty_queue_and_logs_failures(mocker):
     bridge = make_bridge()
     bot = DummyBot()
-    log_exception = mocker.patch("telegram_acp_bot.telegram.bridge.logger.exception")
-    mocker.patch.object(bridge, "_drain_prompt_queue", side_effect=DummyListBoomError)
+    log_exception = mocker.patch("telegram_acp_bot.telegram.prompt_queue.logger.exception")
+    mocker.patch.object(bridge._prompt_queue, "_run", side_effect=DummyListBoomError)
 
-    await bridge._drain_stranded_prompt(chat_id=TEST_CHAT_ID, bot=cast(Bot, bot))
+    await bridge._prompt_queue._drain_stranded(chat_id=TEST_CHAT_ID, bot=cast(Bot, bot))
     log_exception.assert_not_called()
 
-    bridge._pending_prompts_by_chat[TEST_CHAT_ID] = _PendingPrompt(
+    bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID] = _PendingPrompt(
         prompt_input=_PromptInput(chat_id=TEST_CHAT_ID, text="queued", images=(), files=()),
         update=cast(Update, make_update(chat_id=TEST_CHAT_ID, text="queued")),
         token="queued-token",
     )
-    await bridge._drain_stranded_prompt(chat_id=TEST_CHAT_ID, bot=cast(Bot, bot))
+    await bridge._prompt_queue._drain_stranded(chat_id=TEST_CHAT_ID, bot=cast(Bot, bot))
 
     log_exception.assert_called_once()
-    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
-    assert not bridge._chat_prompt_lock(TEST_CHAT_ID).locked()
+    assert TEST_CHAT_ID not in bridge._prompt_queue.pending_by_chat
+    assert not bridge._prompt_queue.lock(TEST_CHAT_ID).locked()
 
 
 async def test_queued_prompt_runs_when_reply_dispatch_fails(mocker):
@@ -1150,11 +1150,11 @@ async def test_queued_prompt_runs_when_reply_dispatch_fails(mocker):
     service.release()
     with pytest.raises(DummyListBoomError):
         await task_one
-    await asyncio.gather(*bridge._queue_drain_tasks)
+    await asyncio.gather(*bridge._prompt_queue.drain_tasks)
 
     assert service.prompts == ["first", "second"]
     assert update_two.message.replies[-1] == "done:second"
-    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
+    assert TEST_CHAT_ID not in bridge._prompt_queue.pending_by_chat
 
 
 async def test_restore_pending_prompt_keeps_newer_queued_prompt_and_drops_button():
@@ -1173,19 +1173,19 @@ async def test_restore_pending_prompt_keeps_newer_queued_prompt_and_drops_button
     older = make_pending("older", 7)
     newer = make_pending("newer", 8)
 
-    await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=older)
-    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID] is older
+    await bridge._prompt_queue.restore(chat_id=TEST_CHAT_ID, pending=older)
+    assert bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID] is older
     assert bot.edited_reply_markups == []
 
-    bridge._pending_prompts_by_chat[TEST_CHAT_ID] = newer
-    await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=older)
-    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID] is newer
+    bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID] = newer
+    await bridge._prompt_queue.restore(chat_id=TEST_CHAT_ID, pending=older)
+    assert bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID] is newer
     assert [(edit["message_id"], edit["text"]) for edit in bot.edited_messages] == [(7, BUSY_REPLACED_TEXT)]
 
-    await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=make_pending("no-button", None))
+    await bridge._prompt_queue.restore(chat_id=TEST_CHAT_ID, pending=make_pending("no-button", None))
     bridge._app = None
-    await bridge._restore_pending_prompt(chat_id=TEST_CHAT_ID, pending=older)
-    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID] is newer
+    await bridge._prompt_queue.restore(chat_id=TEST_CHAT_ID, pending=older)
+    assert bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID] is newer
     assert [edit["message_id"] for edit in bot.edited_messages] == [7]
 
 
@@ -1203,19 +1203,19 @@ async def test_stranded_prompt_runs_when_clearing_busy_button_fails(mocker):
     bridge._app = cast(Application, SimpleNamespace(bot=ButtonFailingBot()))
     log_exception = mocker.patch("telegram_acp_bot.telegram.bridge.logger.exception")
     update = make_update(chat_id=TEST_CHAT_ID, text="queued")
-    bridge._pending_prompts_by_chat[TEST_CHAT_ID] = _PendingPrompt(
+    bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID] = _PendingPrompt(
         prompt_input=_PromptInput(chat_id=TEST_CHAT_ID, text="queued", images=(), files=()),
         update=cast(Update, update),
         token="queued-token",
         notify_msg_id=9,
     )
 
-    await bridge._drain_stranded_prompt(chat_id=TEST_CHAT_ID, bot=cast(Bot, DummyBot()))
+    await bridge._prompt_queue._drain_stranded(chat_id=TEST_CHAT_ID, bot=cast(Bot, DummyBot()))
 
     assert service.prompts == ["queued"]
     assert update.message.replies[-1] == "done:queued"
     log_exception.assert_called_once()
-    assert TEST_CHAT_ID not in bridge._pending_prompts_by_chat
+    assert TEST_CHAT_ID not in bridge._prompt_queue.pending_by_chat
 
 
 async def test_prompt_proceeds_when_typing_action_fails():
@@ -1262,7 +1262,7 @@ async def test_message_queued_during_reply_dispatch_runs_afterwards(mocker):
     await bridge.on_message(update_two, context)
     release_dispatch.set()
     await task_one
-    await asyncio.gather(*bridge._queue_drain_tasks)
+    await asyncio.gather(*bridge._prompt_queue.drain_tasks)
 
     assert service.prompts == ["first", "second"]
     assert update_two.message.replies[-1] == "done:second"
@@ -1324,7 +1324,7 @@ async def test_stale_send_now_on_replaced_notice_answers_not_queued():
     task_one = asyncio.create_task(bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="first"), context))
     await service._prompt_started.wait()
     await bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="second"), context)
-    old_token = bridge._pending_prompts_by_chat[TEST_CHAT_ID].token
+    old_token = bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID].token
     await bridge.on_message(make_update(chat_id=TEST_CHAT_ID, text="third"), context)
 
     callback = DummyCallbackQuery(f"{BUSY_CALLBACK_PREFIX}|{old_token}")
@@ -1341,7 +1341,7 @@ async def test_stale_send_now_on_replaced_notice_answers_not_queued():
 
     assert callback.answers[-1] == BUSY_NOT_QUEUED_TEXT
     assert service.cancelled is False
-    assert bridge._pending_prompts_by_chat[TEST_CHAT_ID].prompt_input.text == "third"
+    assert bridge._prompt_queue.pending_by_chat[TEST_CHAT_ID].prompt_input.text == "third"
 
     service.release()
     await task_one

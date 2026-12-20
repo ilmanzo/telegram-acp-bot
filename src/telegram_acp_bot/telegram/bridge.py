@@ -4,33 +4,28 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
-import mimetypes
 import re
-from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from io import BytesIO
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
 import dateparser
-import json
 from acp import RequestError
 from telegram import (
     Bot,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    InputFile,
     Message,
-    MessageEntity,
     Update,
 )
 from telegram.constants import ChatAction, ParseMode
-from telegram.error import BadRequest, TelegramError
+from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -39,16 +34,12 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
-from telegramify_markdown import MessageEntity as MarkdownMessageEntity
-from telegramify_markdown import convert, split_entities, utf16_len
 
 from telegram_acp_bot.acp.models import (
     ActivityMode,
     AgentActivityBlock,
     AgentOutputLimitExceededError,
     AgentReply,
-    FilePayload,
-    ImagePayload,
     PermissionDecisionAction,
     PermissionRequest,
     PromptFile,
@@ -78,7 +69,6 @@ from telegram_acp_bot.telegram.constants import (
     BUSY_CALLBACK_PREFIX,
     BUSY_NOT_QUEUED_TEXT,
     BUSY_QUEUED_TEXT,
-    BUSY_REPLACED_TEXT,
     BUSY_SENT_TEXT,
     BUSY_STILL_QUEUED_TEXT,
     KIND_LABELS,
@@ -98,7 +88,6 @@ from telegram_acp_bot.telegram.constants import (
     SCHEDULED_KEYBOARD_MAX_ROWS,
     SEARCH_LABEL_NEUTRAL,
     SEARCH_LABEL_WEB,
-    TELEGRAM_MAX_UTF16_MESSAGE_LENGTH,
 )
 from telegram_acp_bot.telegram.models import (
     AgentService,
@@ -109,6 +98,8 @@ from telegram_acp_bot.telegram.models import (
     _RestartArgs,
     _ResumeArgs,
 )
+from telegram_acp_bot.telegram.prompt_queue import PromptQueue
+from telegram_acp_bot.telegram.sender import Sender
 
 logger = logging.getLogger(__name__)
 APP_NOT_RUNNING_ERROR = "application is not running"
@@ -140,17 +131,7 @@ class TelegramBridge:
         self._activity_mode_by_chat: dict[int, ActivityMode] = {}
         self._implicit_start_locks_by_chat: dict[int, asyncio.Lock] = {}
         self._pending_resume_choices_by_chat: dict[int, _PendingResumeChoices] = {}
-        self._chat_prompt_locks: dict[int, asyncio.Lock] = {}
-        self._pending_prompts_by_chat: dict[int, _PendingPrompt] = {}
-        self._queue_drain_tasks: set[asyncio.Task[None]] = set()
-        self._dequeued_prompts_by_chat: dict[int, _PendingPrompt] = {}
-        self._compact_status_msg_id: dict[int, int] = {}
-        # Per-chat lock to prevent concurrent sends from creating multiple status messages.
-        self._compact_status_locks: dict[int, asyncio.Lock] = {}
-        # Current compact status label per chat (for example "⚙️ Running").
-        self._compact_status_label: dict[int, str] = {}
-        # Background animation task per chat for `. .. ...` progress.
-        self._compact_status_tasks: dict[int, asyncio.Task[None]] = {}
+        self._prompt_queue = PromptQueue(run=self._drain_prompt_queue, clear_notice=self._clear_busy_button)
         self._suppressed_activity_chats: set[int] = set()
         self._activity_handlers: dict[ActivityMode, _ActivityModeHandler] = {
             "normal": _NormalActivityModeHandler(self),
@@ -258,19 +239,8 @@ class TelegramBridge:
         if parsed_args is None:
             await self._reply(update, "Usage: /resume, /resume N, or /resume [workspace]")
             return
-        try:
-            candidates = await self._agent_service.list_resumable_sessions(
-                chat_id=chat_id,
-                workspace=parsed_args.workspace,
-            )
-        except Exception as exc:  # noqa: BLE001
-            await self._reply(update, f"Failed to list resumable sessions: {exc}")
-            return
+        candidates = await self._list_candidates(update=update, chat_id=chat_id, workspace=parsed_args.workspace)
         if candidates is None:
-            await self._reply(update, "Agent does not support ACP `session/list`.")
-            return
-        if not candidates:
-            await self._reply(update, "No resumable sessions found.")
             return
 
         if parsed_args.workspace is not None:
@@ -543,19 +513,8 @@ class TelegramBridge:
         resume_index: int,
         workspace: Path | None,
     ) -> None:
-        try:
-            candidates = await self._agent_service.list_resumable_sessions(
-                chat_id=chat_id,
-                workspace=workspace,
-            )
-        except Exception as exc:  # noqa: BLE001
-            await self._reply(update, f"Failed to list resumable sessions: {exc}")
-            return
+        candidates = await self._list_candidates(update=update, chat_id=chat_id, workspace=workspace)
         if candidates is None:
-            await self._reply(update, "Agent does not support ACP `session/list`.")
-            return
-        if not candidates:
-            await self._reply(update, "No resumable sessions found.")
             return
         if resume_index < 0 or resume_index >= len(candidates):
             await self._reply(
@@ -569,6 +528,30 @@ class TelegramBridge:
             candidate=candidates[resume_index],
             success_label="Session resumed",
         )
+
+    async def _list_candidates(
+        self,
+        *,
+        update: Update,
+        chat_id: int,
+        workspace: Path | None,
+    ) -> tuple[ResumableSession, ...] | None:
+        """List resumable sessions, or reply why there are none and return `None`."""
+        try:
+            candidates = await self._agent_service.list_resumable_sessions(
+                chat_id=chat_id,
+                workspace=workspace,
+            )
+        except Exception as exc:  # noqa: BLE001
+            await self._reply(update, f"Failed to list resumable sessions: {exc}")
+            return None
+        if candidates is None:
+            await self._reply(update, "Agent does not support ACP `session/list`.")
+            return None
+        if not candidates:
+            await self._reply(update, "No resumable sessions found.")
+            return None
+        return candidates
 
     async def _restart_process(self, *, update: Update, chat_id: int) -> None:
         if self._app is None:
@@ -771,7 +754,7 @@ class TelegramBridge:
             await query.answer("Missing chat.")
             return
 
-        pending, already_dequeued = self._busy_prompt_for_token(chat_id=chat_id, token=token)
+        pending, already_dequeued = self._prompt_queue.for_token(chat_id=chat_id, token=token)
         if pending is None:
             await query.answer(BUSY_NOT_QUEUED_TEXT)
             await self._dismiss_busy_notification(chat_id=chat_id, pending=None, query=query)
@@ -892,7 +875,7 @@ class TelegramBridge:
             return
 
         chat_id = prompt_input.chat_id
-        lock = self._chat_prompt_lock(chat_id)
+        lock = self._prompt_queue.lock(chat_id)
         with bind_log_context(chat_id=chat_id, prompt_cycle_id=prompt_input.cycle_id):
             logger.info("Prompt received: %s", log_text_preview(prompt_input.text))
 
@@ -909,49 +892,7 @@ class TelegramBridge:
                     prompt_input=prompt_input,
                 )
         finally:
-            self._schedule_queue_drain(chat_id=chat_id, bot=context.bot)
-
-    def _schedule_queue_drain(self, *, chat_id: int, bot: Bot) -> None:
-        """Run a prompt that is still queued after the chat lock was released.
-
-        The queue is only consumed by `_drain_prompt_queue`, so a lock holder that
-        does not drain it (a scheduled prompt, a failed prompt) must call this.
-        """
-        if chat_id not in self._pending_prompts_by_chat:
-            return
-        task = asyncio.create_task(self._drain_stranded_prompt(chat_id=chat_id, bot=bot))
-        self._queue_drain_tasks.add(task)
-        task.add_done_callback(self._queue_drain_tasks.discard)
-
-    async def _drain_stranded_prompt(self, *, chat_id: int, bot: Bot) -> None:
-        try:
-            async with self._chat_prompt_lock(chat_id):
-                pending = self._pending_prompts_by_chat.pop(chat_id, None)
-                if pending is None:
-                    return
-                await self._clear_busy_button(pending)
-                await self._drain_prompt_queue(
-                    chat_id=chat_id,
-                    update=pending.update,
-                    bot=bot,
-                    prompt_input=pending.prompt_input,
-                )
-        except Exception:
-            logger.exception("Failed to run queued prompt: chat_id=%s", chat_id)
-        finally:
-            self._schedule_queue_drain(chat_id=chat_id, bot=bot)
-
-    async def _restore_pending_prompt(self, *, chat_id: int, pending: _PendingPrompt) -> None:
-        """Put a popped prompt back so the post-lock drain still runs it.
-
-        The queue has one slot and a newer prompt replaces an older one (see
-        `_queue_busy_prompt`), so a prompt queued meanwhile wins and the restored
-        one is dropped, with its notice marked as replaced and its *Send now*
-        button removed.
-        """
-        if self._pending_prompts_by_chat.setdefault(chat_id, pending) is pending:
-            return
-        await self._clear_busy_button(pending, text=BUSY_REPLACED_TEXT)
+            self._prompt_queue.schedule_drain(chat_id=chat_id, bot=context.bot)
 
     async def _drain_prompt_queue(
         self,
@@ -980,11 +921,7 @@ class TelegramBridge:
                     # on_message for this chat cannot interfere here because the
                     # per-chat lock is still held; new messages observe lock.locked()
                     # and take the queue path.
-                    pending = self._pending_prompts_by_chat.pop(chat_id, None)
-                    if pending is not None:
-                        self._dequeued_prompts_by_chat[chat_id] = pending
-                    else:
-                        self._dequeued_prompts_by_chat.pop(chat_id, None)
+                    pending = self._prompt_queue.take_pending(chat_id)
 
                     if reply is not None:
                         await self._dispatch_reply(chat_id=chat_id, update=current_update, reply=reply)
@@ -999,10 +936,10 @@ class TelegramBridge:
                 await self._clear_busy_button(pending)
             except BaseException:
                 if pending is not None:
-                    await self._restore_pending_prompt(chat_id=chat_id, pending=pending)
+                    await self._prompt_queue.restore(chat_id=chat_id, pending=pending)
                 raise
             finally:
-                self._dequeued_prompts_by_chat.pop(chat_id, None)
+                self._prompt_queue.finish_dequeue(chat_id)
 
             with bind_log_context(chat_id=chat_id, prompt_cycle_id=pending.prompt_input.cycle_id):
                 logger.info("Dequeued pending prompt cycle")
@@ -1022,50 +959,12 @@ class TelegramBridge:
                 text=reply.text,
             )
             if anchor_message_id is None:
-                sent_message = await self._reply_agent(update, reply.text)
+                sent_message = await self._reply(update, reply.text)
                 anchor_message_id = None if sent_message is None else sent_message.message_id
             if anchor_message_id is not None:
                 await self._bind_pending_scheduled_tasks(chat_id=chat_id, anchor_message_id=anchor_message_id)
         else:
             await self._activity_handler(chat_id=chat_id).handle_empty_reply(chat_id=chat_id)
-
-    async def _finalize_compact_reply(self, *, chat_id: int, update: Update, text: str) -> int | None:
-        """Replace the compact in-progress status message with the final reply.
-
-        Edits the status message in place when possible. Falls back to deleting it
-        and delivering the reply as a new message when editing is not possible
-        (e.g. reply is too long, Telegram API error).
-        """
-        app = self._app
-        status_msg_id = self._compact_status_msg_id.pop(chat_id, None)
-        self._cancel_compact_animation(chat_id)
-        self._compact_status_label.pop(chat_id, None)
-        if status_msg_id is not None and app is not None:
-            success = await TelegramBridge._edit_markdown_in_chat(
-                bot=app.bot, chat_id=chat_id, message_id=status_msg_id, text=text
-            )
-            if success:
-                return status_msg_id
-            with suppress(TelegramError):
-                await app.bot.delete_message(chat_id=chat_id, message_id=status_msg_id)
-        sent_message = await self._reply_agent(update, text)
-        return None if sent_message is None else sent_message.message_id
-
-    async def _clear_compact_status(self, chat_id: int) -> None:
-        """Delete the in-progress compact status message if one exists."""
-        app = self._app
-        status_msg_id = self._compact_status_msg_id.pop(chat_id, None)
-        self._cancel_compact_animation(chat_id)
-        self._compact_status_label.pop(chat_id, None)
-        if status_msg_id is None or app is None:
-            return
-        with suppress(TelegramError):
-            await app.bot.delete_message(chat_id=chat_id, message_id=status_msg_id)
-
-    def _cancel_compact_animation(self, chat_id: int) -> None:
-        task = self._compact_status_tasks.pop(chat_id, None)
-        if task is not None:
-            task.cancel()
 
     async def _set_activity_mode(self, *, chat_id: int, mode: ActivityMode) -> None:
         await self._clear_activity_mode_state(chat_id=chat_id)
@@ -1080,34 +979,6 @@ class TelegramBridge:
 
     def _activity_handler(self, *, chat_id: int) -> _ActivityModeHandler:
         return self._activity_handlers[self._activity_mode(chat_id=chat_id)]
-
-    def _ensure_compact_animation(self, *, chat_id: int, message_id: int) -> None:
-        task = self._compact_status_tasks.get(chat_id)
-        if task is not None and not task.done():
-            return
-        self._compact_status_tasks[chat_id] = asyncio.create_task(
-            self._animate_compact_status(chat_id=chat_id, message_id=message_id)
-        )
-
-    async def _animate_compact_status(self, *, chat_id: int, message_id: int) -> None:
-        """Rotate `. .. ...` on the active compact status message until cancelled."""
-        app = self._app
-        if app is None:
-            return
-        dot_count = 1
-        while True:
-            await asyncio.sleep(0.6)
-            label = self._compact_status_label.get(chat_id)
-            current_msg_id = self._compact_status_msg_id.get(chat_id)
-            if label is None or current_msg_id != message_id:
-                return
-            dot_count = dot_count % 3 + 1
-            with suppress(TelegramError):
-                await app.bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    text=f"{label}{'.' * dot_count}",
-                )
 
     async def _start_implicit_session(self, *, update: Update, chat_id: int) -> bool:
         workspace = self._config.default_workspace
@@ -1197,13 +1068,6 @@ class TelegramBridge:
             return
         self._implicit_start_locks_by_chat.pop(chat_id, None)
 
-    def _chat_prompt_lock(self, chat_id: int) -> asyncio.Lock:
-        lock = self._chat_prompt_locks.get(chat_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._chat_prompt_locks[chat_id] = lock
-        return lock
-
     async def _queue_busy_prompt(
         self,
         *,
@@ -1213,11 +1077,9 @@ class TelegramBridge:
     ) -> None:
         """Queue a prompt while the agent is busy and show a *Send now* inline button."""
         with bind_log_context(chat_id=chat_id, prompt_cycle_id=prompt_input.cycle_id):
-            await self._clear_busy_button(self._pending_prompts_by_chat.get(chat_id), text=BUSY_REPLACED_TEXT)
-
             token = str(uuid4())
             pending = _PendingPrompt(prompt_input=prompt_input, update=update, token=token)
-            self._pending_prompts_by_chat[chat_id] = pending
+            await self._prompt_queue.replace_pending(chat_id, pending)
             logger.info("Queued prompt cycle while chat lock is busy")
 
             if self._app is not None:
@@ -1306,15 +1168,6 @@ class TelegramBridge:
                 return
         with suppress(TelegramError):
             await query.edit_message_reply_markup(reply_markup=None)
-
-    def _busy_prompt_for_token(self, *, chat_id: int, token: str) -> tuple[_PendingPrompt | None, bool]:
-        pending = self._pending_prompts_by_chat.get(chat_id)
-        if pending is not None and pending.token == token:
-            return pending, False
-        dequeued = self._dequeued_prompts_by_chat.get(chat_id)
-        if dequeued is not None and dequeued.token == token:
-            return dequeued, True
-        return None, False
 
     async def _request_reply(
         self,
@@ -1449,10 +1302,9 @@ class TelegramBridge:
             )
 
     async def _send_attachments(self, update: Update, reply: AgentReply) -> None:
-        for image in reply.images:
-            await self._send_image(update, image)
-        for file_payload in reply.files:
-            await self._send_file(update, file_payload)
+        if update.message is None:
+            return
+        await Sender.send_attachments(Sender.reply_to(update.message), reply)
 
     @staticmethod
     def _permission_keyboard(request: PermissionRequest) -> InlineKeyboardMarkup:
@@ -1684,32 +1536,13 @@ class TelegramBridge:
 
     @staticmethod
     async def _reply(update: Update, text: str) -> Message | None:
-        if update.message is None:
-            return None
-        return await TelegramBridge._reply_markdown_message(update.message, text=text)
+        return await TelegramBridge._reply_message(update.message, text)
 
     @staticmethod
     async def _reply_message(message: Message | None, text: str) -> Message | None:
         if message is None:
             return None
-        return await TelegramBridge._reply_markdown_message(message, text=text)
-
-    @staticmethod
-    async def _reply_agent(update: Update, text: str) -> Message | None:
-        if update.message is None:
-            return None
-        return await TelegramBridge._reply_markdown_message(update.message, text=text)
-
-    @staticmethod
-    def _to_telegram_entity(entity: MarkdownMessageEntity) -> MessageEntity:
-        return MessageEntity(
-            type=entity.type,
-            offset=entity.offset,
-            length=entity.length,
-            url=entity.url,
-            language=entity.language,
-            custom_emoji_id=entity.custom_emoji_id,
-        )
+        return await Sender.reply_markdown(message, text=text)
 
     @staticmethod
     async def _reply_activity_block(
@@ -1719,7 +1552,7 @@ class TelegramBridge:
             return
 
         text = TelegramBridge._format_activity_block(block, workspace=workspace)
-        await TelegramBridge._reply_markdown_message(update.message, text=text)
+        await Sender.reply_markdown(update.message, text=text)
 
     @staticmethod
     def _format_activity_block(block: AgentActivityBlock, *, workspace: Path | None = None) -> str:
@@ -1932,211 +1765,6 @@ class TelegramBridge:
         fence = "`" * max(3, max_backtick_run + 1)
         return f"{fence}\n{text}\n{fence}"
 
-    @staticmethod
-    async def _reply_markdown_message(message: Message, *, text: str) -> Message | None:
-        first_message: Message | None = None
-        for chunk_text, chunk_entities in TelegramBridge._render_markdown_chunks_or_plain(text):
-            if chunk_entities:
-                try:
-                    sent_message = await message.reply_text(chunk_text, entities=chunk_entities)
-                except TelegramError:
-                    sent_message = await message.reply_text(chunk_text)
-            else:
-                sent_message = await message.reply_text(chunk_text)
-            if first_message is None:
-                first_message = sent_message
-        return first_message
-
-    @staticmethod
-    def _render_markdown_chunks(text: str) -> list[tuple[str, list[MessageEntity] | None]]:
-        rendered_text, rendered_entities = convert(text)
-        chunks = split_entities(rendered_text, rendered_entities, max_utf16_len=TELEGRAM_MAX_UTF16_MESSAGE_LENGTH)
-        rendered_chunks: list[tuple[str, list[MessageEntity] | None]] = []
-        for chunk_text, chunk_entities in chunks:
-            if chunk_entities:
-                rendered_chunks.append(
-                    (chunk_text, [TelegramBridge._to_telegram_entity(entity) for entity in chunk_entities])
-                )
-                continue
-            rendered_chunks.append((chunk_text, None))
-        return rendered_chunks
-
-    @staticmethod
-    def _render_markdown_chunks_or_plain(text: str) -> list[tuple[str, list[MessageEntity] | None]]:
-        """Render `text` as Telegram entities, or as plain chunks when rendering fails.
-
-        Plain chunks obey the same UTF-16 limit as rendered ones, so a long reply is
-        split instead of being rejected by Telegram as too long.
-        """
-        try:
-            return TelegramBridge._render_markdown_chunks(text)
-        except (RuntimeError, ValueError, TypeError):
-            logger.warning("Markdown rendering failed; sending plain text", exc_info=True)
-            plain_chunks = split_entities(text, [], max_utf16_len=TELEGRAM_MAX_UTF16_MESSAGE_LENGTH)
-            return [(chunk_text, None) for chunk_text, _ in plain_chunks]
-
-    @staticmethod
-    async def _send_rendered_chunks_to_chat(
-        *,
-        bot: Bot,
-        chat_id: int,
-        chunks: list[tuple[str, list[MessageEntity] | None]],
-        reply_markup: InlineKeyboardMarkup | None = None,
-        reply_to_message_id: int | None = None,
-    ) -> Message | None:
-        first_message: Message | None = None
-        for index, (chunk_text, chunk_entities) in enumerate(chunks):
-            current_reply_markup = reply_markup if index == 0 else None
-            if chunk_entities:
-                try:
-                    sent_message = await TelegramBridge._send_chat_message(
-                        bot=bot,
-                        chat_id=chat_id,
-                        text=chunk_text,
-                        entities=chunk_entities,
-                        reply_markup=current_reply_markup,
-                        reply_to_message_id=reply_to_message_id,
-                    )
-                except TelegramError:
-                    sent_message = await TelegramBridge._send_chat_message(
-                        bot=bot,
-                        chat_id=chat_id,
-                        text=chunk_text,
-                        reply_markup=current_reply_markup,
-                        reply_to_message_id=reply_to_message_id,
-                    )
-            else:
-                sent_message = await TelegramBridge._send_chat_message(
-                    bot=bot,
-                    chat_id=chat_id,
-                    text=chunk_text,
-                    reply_markup=current_reply_markup,
-                    reply_to_message_id=reply_to_message_id,
-                )
-            if first_message is None:
-                first_message = sent_message
-        return first_message
-
-    @staticmethod
-    async def _edit_rendered_chunk_in_chat(  # noqa: PLR0913
-        *,
-        bot: Bot,
-        chat_id: int,
-        message_id: int,
-        text: str,
-        entities: list[MessageEntity] | None,
-        reply_markup: InlineKeyboardMarkup | None = None,
-    ) -> bool:
-        if entities:
-            try:
-                await bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    text=text,
-                    entities=entities,
-                    reply_markup=reply_markup,
-                )
-            except TelegramError as exc:
-                if TelegramBridge._is_not_modified_error(exc):
-                    return True
-            else:
-                return True
-        try:
-            await bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=message_id,
-                text=text,
-                reply_markup=reply_markup,
-            )
-        except TelegramError as exc:
-            return bool(TelegramBridge._is_not_modified_error(exc))
-        return True
-
-    @staticmethod
-    async def _send_markdown_to_chat(
-        *,
-        bot: Bot,
-        chat_id: int,
-        text: str,
-        reply_markup: InlineKeyboardMarkup | None = None,
-        reply_to_message_id: int | None = None,
-    ) -> Message | None:
-        return await TelegramBridge._send_rendered_chunks_to_chat(
-            bot=bot,
-            chat_id=chat_id,
-            chunks=TelegramBridge._render_markdown_chunks_or_plain(text),
-            reply_markup=reply_markup,
-            reply_to_message_id=reply_to_message_id,
-        )
-
-    @staticmethod
-    def _render_markdown_preview_chunk(text: str) -> tuple[str, list[MessageEntity] | None] | None:
-        try:
-            chunks = TelegramBridge._render_markdown_chunks(text)
-        except (RuntimeError, ValueError, TypeError):
-            return (TelegramBridge._truncate_preview_text(text), None)
-        if not chunks:
-            return None
-        return chunks[0]
-
-    @staticmethod
-    def _truncate_preview_text(text: str) -> str:
-        if utf16_len(text) <= TELEGRAM_MAX_UTF16_MESSAGE_LENGTH:
-            return text
-        suffix = "..."
-        max_units = TELEGRAM_MAX_UTF16_MESSAGE_LENGTH - utf16_len(suffix)
-        preview_chars: list[str] = []
-        current_units = 0
-        for char in text:
-            char_units = utf16_len(char)
-            if current_units + char_units > max_units:
-                break
-            preview_chars.append(char)
-            current_units += char_units
-        return "".join(preview_chars).rstrip() + suffix
-
-    @staticmethod
-    async def _edit_markdown_in_chat(
-        *,
-        bot: Bot,
-        chat_id: int,
-        message_id: int,
-        text: str,
-        reply_markup: InlineKeyboardMarkup | None = None,
-    ) -> bool:
-        """Edit an existing chat message in place with markdown content.
-
-        Returns `True` when the message was successfully updated, `False` when
-        editing is not possible (API error, or content spans multiple chunks).
-        Multi-chunk content signals to the caller to fall back to normal delivery.
-        """
-        try:
-            chunks = TelegramBridge._render_markdown_chunks(text)
-        except (RuntimeError, ValueError, TypeError):
-            try:
-                await bot.edit_message_text(
-                    chat_id=chat_id, message_id=message_id, text=text, reply_markup=reply_markup
-                )
-            except TelegramError as exc:
-                return bool(TelegramBridge._is_not_modified_error(exc))
-            else:
-                return True
-        if len(chunks) != 1:
-            return False
-        chunk_text, chunk_entities = chunks[0]
-        return await TelegramBridge._edit_rendered_chunk_in_chat(
-            bot=bot,
-            chat_id=chat_id,
-            message_id=message_id,
-            text=chunk_text,
-            entities=chunk_entities,
-            reply_markup=reply_markup,
-        )
-
-    @staticmethod
-    def _is_not_modified_error(error: TelegramError) -> bool:
-        return "message is not modified" in str(error).lower()
-
     def _activity_workspace(self, *, chat_id: int) -> Path:
         return self._agent_service.get_workspace(chat_id=chat_id) or self._config.default_workspace
 
@@ -2169,7 +1797,7 @@ class TelegramBridge:
         app = self._app
         if app is None:
             raise ScheduledTaskExecutionError(APP_NOT_RUNNING_ERROR)
-        await self._send_markdown_to_chat(
+        await Sender.send_markdown_to_chat(
             bot=app.bot,
             chat_id=task.chat_id,
             text=text,
@@ -2181,7 +1809,7 @@ class TelegramBridge:
         if app is None:
             raise ScheduledTaskExecutionError(APP_NOT_RUNNING_ERROR)
         final_text = (task.notify_text or "Completed.").strip()
-        await self._send_markdown_to_chat(
+        await Sender.send_markdown_to_chat(
             bot=app.bot,
             chat_id=task.chat_id,
             text=final_text,
@@ -2239,10 +1867,10 @@ class TelegramBridge:
                 raise ScheduledTaskExecutionError(message) from exc
         finally:
             lock.release()
-            self._schedule_queue_drain(chat_id=task.chat_id, bot=app.bot)
+            self._prompt_queue.schedule_drain(chat_id=task.chat_id, bot=app.bot)
 
     async def _acquire_scheduled_prompt_lock(self, chat_id: int) -> asyncio.Lock:
-        lock = self._chat_prompt_lock(chat_id)
+        lock = self._prompt_queue.lock(chat_id)
         try:
             # `asyncio.Lock` has no try-acquire API. A tiny positive timeout gives
             # us effective non-blocking behavior without the race in `lock.locked()`.
@@ -2261,22 +1889,9 @@ class TelegramBridge:
         app = self._app
         if app is None:
             raise ScheduledTaskExecutionError(APP_NOT_RUNNING_ERROR)
-        for image in reply.images:
-            await self._send_image_to_chat(
-                bot=app.bot,
-                chat_id=chat_id,
-                reply_to_message_id=reply_to_message_id,
-                payload=image,
-            )
-        for file_payload in reply.files:
-            await self._send_file_to_chat(
-                bot=app.bot,
-                chat_id=chat_id,
-                reply_to_message_id=reply_to_message_id,
-                payload=file_payload,
-            )
+        await Sender.send_attachments(Sender.chat(app.bot, chat_id, reply_to_message_id=reply_to_message_id), reply)
         if reply.text.strip():
-            await self._send_markdown_to_chat(
+            await Sender.send_markdown_to_chat(
                 bot=app.bot,
                 chat_id=chat_id,
                 text=reply.text,
@@ -2288,162 +1903,3 @@ class TelegramBridge:
         if block.activity_id:
             return block.activity_id
         return f"{block.kind}:{block.title}"
-
-    @staticmethod
-    def _image_filename(mime_type: str) -> str:
-        mime = mime_type.partition(";")[0].strip().lower()
-        extension = _IMAGE_EXTENSION_OVERRIDES.get(mime) or (mimetypes.guess_extension(mime) or ".bin").lstrip(".")
-        return f"agent-image.{extension}"
-
-    @staticmethod
-    def _reply_target_kwargs(reply_to_message_id: int | None) -> dict[str, Any]:
-        if reply_to_message_id is None:
-            return {}
-        return {"reply_to_message_id": reply_to_message_id, "allow_sending_without_reply": True}
-
-    @staticmethod
-    def _decode_base64(data: str, *, what: str) -> bytes | None:
-        try:
-            return base64.b64decode(data)
-        except ValueError:
-            logger.warning("Skipping %s: invalid base64 payload", what)
-            return None
-
-    @staticmethod
-    async def _send_image(update: Update, payload: ImagePayload) -> None:
-        if update.message is None:
-            return
-
-        message = update.message
-        await TelegramBridge._send_photo_or_document(
-            payload=payload,
-            send_photo=lambda input_file: message.reply_photo(photo=input_file),
-            send_document=lambda input_file: message.reply_document(document=input_file),
-        )
-
-    @staticmethod
-    async def _send_image_to_chat(
-        *,
-        bot: Bot,
-        chat_id: int,
-        reply_to_message_id: int | None,
-        payload: ImagePayload,
-    ) -> None:
-        reply_kwargs = TelegramBridge._reply_target_kwargs(reply_to_message_id)
-        await TelegramBridge._send_photo_or_document(
-            payload=payload,
-            send_photo=lambda input_file: bot.send_photo(chat_id=chat_id, photo=input_file, **reply_kwargs),
-            send_document=lambda input_file: bot.send_document(chat_id=chat_id, document=input_file, **reply_kwargs),
-        )
-
-    @staticmethod
-    async def _send_photo_or_document(
-        *,
-        payload: ImagePayload,
-        send_photo: Callable[[InputFile], Awaitable[object]],
-        send_document: Callable[[InputFile], Awaitable[object]],
-    ) -> None:
-        """Send an agent image, never raising so the text reply is still delivered.
-
-        Telegram rejects some images as photos (size, dimensions); those are retried as
-        documents. Any other Telegram error (rate limit, network) is logged and the
-        image is dropped. Rate limiting itself is handled by the application's
-        `AIORateLimiter`, which pauses the following text send.
-        """
-        raw = TelegramBridge._decode_base64(payload.data_base64, what="image")
-        if raw is None:
-            return
-        input_file = InputFile(BytesIO(raw), filename=TelegramBridge._image_filename(payload.mime_type))
-        try:
-            await send_photo(input_file)
-        except BadRequest as exc:
-            logger.warning("Telegram rejected image as photo (%s); sending it as document", exc)
-        except TelegramError:
-            logger.warning("Failed to send image", exc_info=True)
-            return
-        else:
-            return
-        try:
-            await send_document(input_file)
-        except TelegramError:
-            logger.warning("Failed to send image as document", exc_info=True)
-
-    @staticmethod
-    def _file_payload_bytes(payload: FilePayload) -> bytes | None:
-        if payload.text_content is not None:
-            return payload.text_content.encode("utf-8")
-        if payload.data_base64 is not None:
-            return TelegramBridge._decode_base64(payload.data_base64, what=f"file {payload.name!r}")
-        return b""
-
-    @staticmethod
-    async def _send_file(update: Update, payload: FilePayload) -> None:
-        if update.message is None:
-            return
-
-        raw = TelegramBridge._file_payload_bytes(payload)
-        if raw is None:
-            return
-        input_file = InputFile(BytesIO(raw), filename=payload.name)
-        try:
-            await update.message.reply_document(document=input_file)
-        except TelegramError:
-            logger.warning("Failed to send file %r", payload.name, exc_info=True)
-
-    @staticmethod
-    async def _send_file_to_chat(
-        *,
-        bot: Bot,
-        chat_id: int,
-        reply_to_message_id: int | None,
-        payload: FilePayload,
-    ) -> None:
-        raw = TelegramBridge._file_payload_bytes(payload)
-        if raw is None:
-            return
-        input_file = InputFile(BytesIO(raw), filename=payload.name)
-        reply_kwargs = TelegramBridge._reply_target_kwargs(reply_to_message_id)
-        try:
-            await bot.send_document(chat_id=chat_id, document=input_file, **reply_kwargs)
-        except TelegramError:
-            logger.warning("Failed to send file %r", payload.name, exc_info=True)
-
-    @staticmethod
-    async def _send_chat_message(  # noqa: PLR0913
-        *,
-        bot: Bot,
-        chat_id: int,
-        text: str,
-        entities: list[MessageEntity] | None = None,
-        reply_markup: InlineKeyboardMarkup | None = None,
-        reply_to_message_id: int | None = None,
-    ) -> Message:
-        if reply_to_message_id is not None:
-            if entities is not None:
-                return await bot.send_message(
-                    chat_id=chat_id,
-                    text=text,
-                    entities=entities,
-                    reply_markup=reply_markup,
-                    reply_to_message_id=reply_to_message_id,
-                    allow_sending_without_reply=True,
-                )
-            return await bot.send_message(
-                chat_id=chat_id,
-                text=text,
-                reply_markup=reply_markup,
-                reply_to_message_id=reply_to_message_id,
-                allow_sending_without_reply=True,
-            )
-        if entities is not None:
-            return await bot.send_message(
-                chat_id=chat_id,
-                text=text,
-                entities=entities,
-                reply_markup=reply_markup,
-            )
-        return await bot.send_message(
-            chat_id=chat_id,
-            text=text,
-            reply_markup=reply_markup,
-        )
