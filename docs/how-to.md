@@ -32,6 +32,8 @@ Create a session in a specific workspace:
 
 The bot will reply with the ACP `session_id` and workspace path.
 
+The path must be inside the configured workspace roots (by default, the default workspace). Anything else, such as `/` or `../..`, is refused with a message listing the allowed roots. See {ref}`workspace-roots`.
+
 Use `/new` when you want a different session/workspace than the current one.
 
 The new agent is started first and replaces the current one only once it is ready.

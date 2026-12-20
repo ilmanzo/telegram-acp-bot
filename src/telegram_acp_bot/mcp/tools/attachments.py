@@ -14,9 +14,12 @@ from typing import cast
 from mcp.server.fastmcp import FastMCP
 from telegram import Bot, InputFile
 
+from telegram_acp_bot.core.workspace_roots import is_within_roots, resolve_roots, split_roots
 from telegram_acp_bot.mcp.context import resolve_request_context
+from telegram_acp_bot.mcp.state import CHANNEL_WORKSPACE_ROOTS_ENV
 
 ALLOW_PATH_ENV = "ACP_TELEGRAM_CHANNEL_ALLOW_PATH"
+MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
 EXACTLY_ONE_ATTACHMENT_SOURCE_ERROR = "provide exactly one of `path` or `data_base64`"
 
 
@@ -93,13 +96,7 @@ def load_attachment_bytes(
         return EXACTLY_ONE_ATTACHMENT_SOURCE_ERROR
 
     if path is not None:
-        source_path = Path(path).expanduser().resolve(strict=False)
-        if not source_path.is_file():
-            return f"file not found: {source_path}"
-        raw = source_path.read_bytes()
-        filename = name or source_path.name
-        guessed_mime = mimetypes.guess_type(filename)[0]
-        return AttachmentPayload(raw=raw, filename=filename, guessed_mime=guessed_mime)
+        return load_path_attachment(path=path, name=name)
 
     try:
         raw = base64.b64decode(cast(str, data_base64), validate=True)
@@ -108,6 +105,28 @@ def load_attachment_bytes(
     filename = name or "attachment.bin"
     guessed_mime = mimetypes.guess_type(filename)[0]
     return AttachmentPayload(raw=raw, filename=filename, guessed_mime=guessed_mime)
+
+
+def load_path_attachment(*, path: str, name: str | None) -> AttachmentPayload | str:
+    """Read *path* if it is inside the workspace roots and not larger than the size cap."""
+
+    source_path = Path(path).expanduser().resolve(strict=False)
+    roots = resolve_roots(split_roots(os.getenv(CHANNEL_WORKSPACE_ROOTS_ENV, "")))
+    if not roots:
+        return f"`path` input requires {CHANNEL_WORKSPACE_ROOTS_ENV} to list the allowed workspace roots"
+    if not is_within_roots(source_path, roots):
+        return f"`{source_path}` is outside the allowed workspace roots"
+    if not source_path.is_file():
+        return f"file not found: {source_path}"
+    too_large = f"file too large: the limit is {MAX_ATTACHMENT_BYTES} bytes"
+    if source_path.stat().st_size > MAX_ATTACHMENT_BYTES:
+        return too_large
+    with source_path.open("rb") as handle:
+        raw = handle.read(MAX_ATTACHMENT_BYTES + 1)
+    if len(raw) > MAX_ATTACHMENT_BYTES:
+        return too_large
+    filename = name or source_path.name
+    return AttachmentPayload(raw=raw, filename=filename, guessed_mime=mimetypes.guess_type(filename)[0])
 
 
 def allow_path_inputs() -> bool:

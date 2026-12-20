@@ -90,7 +90,7 @@ telegram_send_attachment(
 )
 ```
 
-If the MIME type resolves to `image/*`, the server sends a Telegram photo. Otherwise it sends a document. In most deployments, `data_base64` is the safer default. The `path` input is intentionally disabled unless {term}`ACP_TELEGRAM_CHANNEL_ALLOW_PATH` is enabled.
+If the MIME type resolves to `image/*`, the server sends a Telegram photo. Otherwise it sends a document. In most deployments, `data_base64` is the safer default. The `path` input is intentionally disabled unless {term}`ACP_TELEGRAM_CHANNEL_ALLOW_PATH` is enabled. When enabled, it only reads files inside the {ref}`workspace roots <workspace-roots>` (symlinks resolved) and rejects files larger than 50 MiB.
 
 (mcp-feature-reactions)=
 ## React To Messages

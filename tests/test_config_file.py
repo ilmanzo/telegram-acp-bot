@@ -146,6 +146,17 @@ def test_acp_connect_timeout_rejects_booleans(tmp_path: Path) -> None:
         load_config_file(write_config(tmp_path, {"acp": {"connect_timeout": False}}))
 
 
+def test_acp_workspace_roots_accepts_list_of_strings(tmp_path: Path) -> None:
+    data = load_config_file(write_config(tmp_path, {"acp": {"workspace_roots": ["/a", "~/b"]}}))
+    assert data["acp"]["workspace_roots"] == ["/a", "~/b"]
+
+
+@pytest.mark.parametrize("value", ["/a", ["/a", 1], {"a": "/a"}, None])
+def test_acp_workspace_roots_not_list_of_strings(tmp_path: Path, value) -> None:
+    with pytest.raises(ConfigFileError, match=r"'acp\.workspace_roots' must be a list of strings"):
+        load_config_file(write_config(tmp_path, {"acp": {"workspace_roots": value}}))
+
+
 def test_acp_string_fields_not_string(tmp_path: Path) -> None:
     for field in ("agent_command", "restart_command", "log_level", "scheduled_tasks_db", "workspace"):
         with pytest.raises(ConfigFileError, match=rf"'acp\.{field}' must be a string"):

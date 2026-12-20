@@ -12,7 +12,7 @@ import math
 import os
 import shlex
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from importlib import metadata
 from pathlib import Path
 from typing import Any, cast
@@ -24,8 +24,9 @@ from telegram_acp_bot.acp.models import ActivityMode, PermissionEventOutput, Per
 from telegram_acp_bot.acp.service import AcpAgentService
 from telegram_acp_bot.config_file import ConfigFileError, load_config_file
 from telegram_acp_bot.core.session_registry import SessionRegistry
+from telegram_acp_bot.core.workspace_roots import is_within_roots, join_roots, resolve_roots, split_roots
 from telegram_acp_bot.logging_context import configure_logging
-from telegram_acp_bot.mcp.state import STATE_FILE_ENV, TOKEN_ENV, default_state_file
+from telegram_acp_bot.mcp.state import CHANNEL_WORKSPACE_ROOTS_ENV, STATE_FILE_ENV, TOKEN_ENV, default_state_file
 from telegram_acp_bot.register_commands import add_register_commands_subparser
 from telegram_acp_bot.scheduled_tasks import (
     ACP_SCHEDULED_TASKS_DB_ENV,
@@ -41,6 +42,7 @@ ALLOWED_USERNAMES_ENV = "TELEGRAM_ALLOWED_USERNAMES"
 SCHEDULE_LANGUAGES_ENV = "ACP_SCHEDULE_LANGUAGES"
 STDIO_LIMIT_ENV = "ACP_STDIO_LIMIT"
 CONNECT_TIMEOUT_ENV = "ACP_CONNECT_TIMEOUT"
+WORKSPACE_ROOTS_ENV = "ACP_WORKSPACE_ROOTS"
 DEFAULT_STDIO_LIMIT = 8_388_608
 DEFAULT_CONNECT_TIMEOUT = 30.0
 
@@ -121,6 +123,17 @@ def get_parser() -> argparse.ArgumentParser:
         help="Default workspace path for /new when path is not provided.",
     )
     parser.add_argument(
+        "--workspace-roots",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Directory under which every workspace must live (symlinks and '..' are resolved first). "
+            f"Can be repeated or hold several paths separated by {os.pathsep!r}. "
+            f"Default: {WORKSPACE_ROOTS_ENV} or the default workspace. Use '/' to disable confinement."
+        ),
+    )
+    parser.add_argument(
         "--schedule-language",
         action="append",
         default=[],
@@ -195,6 +208,7 @@ def _default_mcp_servers(
     telegram_token: str,
     state_file: Path,
     scheduled_tasks_db: Path,
+    workspace_roots: Sequence[Path] = (),
     extra_servers: dict[str, Any] | None = None,
 ) -> tuple[McpServerStdio | HttpMcpServer, ...]:
     """Return MCP servers to expose to the ACP agent.
@@ -213,6 +227,7 @@ def _default_mcp_servers(
             EnvVariable(name=TOKEN_ENV, value=telegram_token),
             EnvVariable(name=STATE_FILE_ENV, value=str(state_file)),
             EnvVariable(name=ACP_SCHEDULED_TASKS_DB_ENV, value=str(scheduled_tasks_db)),
+            EnvVariable(name=CHANNEL_WORKSPACE_ROOTS_ENV, value=join_roots(workspace_roots)),
         ],
     )
     servers: dict[str, McpServerStdio | HttpMcpServer] = {"telegram-channel": internal}
@@ -320,6 +335,35 @@ def _resolve_numeric_settings(parser: argparse.ArgumentParser, opts: argparse.Na
             setattr(opts, dest, parse(raw))
         except argparse.ArgumentTypeError as exc:
             parser.error(f"{source}: {exc}")
+
+
+def _resolve_workspace_roots(
+    parser: argparse.ArgumentParser,
+    opts: argparse.Namespace,
+    config_data: dict[str, Any],
+) -> tuple[Path, ...]:
+    """Return the resolved workspace roots; the default workspace must be inside them.
+
+    Precedence is CLI flag > environment variable > config file > the default workspace alone.
+    """
+    if opts.workspace_roots is not None:
+        source = "--workspace-roots"
+        entries = [item for value in opts.workspace_roots for item in split_roots(value)]
+    elif raw := os.getenv(WORKSPACE_ROOTS_ENV):
+        source = WORKSPACE_ROOTS_ENV
+        entries = split_roots(raw)
+    elif (configured := config_data.get("acp", {}).get("workspace_roots")) is not None:
+        source = "acp.workspace_roots (config file)"
+        entries = [item.strip() for item in configured if item.strip()]
+    else:
+        return resolve_roots([opts.workspace])
+    if not entries:
+        parser.error(f"{source}: must list at least one directory")
+    roots = resolve_roots(entries)
+    if not is_within_roots(Path(opts.workspace), roots):
+        allowed = ", ".join(str(root) for root in roots)
+        parser.error(f"--workspace {opts.workspace!r} is outside the workspace roots from {source}: {allowed}")
+    return roots
 
 
 def _parse_csv(value: str) -> list[str]:
@@ -494,6 +538,7 @@ def main(args: list[str] | None = None) -> int:
     _resolve_numeric_settings(parser, opts)
     allowed_user_ids, allowed_usernames = _resolve_allowed_users(parser=parser, opts=opts, config_data=config_data)
     schedule_languages = _resolve_schedule_languages(opts=opts, config_data=config_data)
+    workspace_roots = _resolve_workspace_roots(parser, opts, config_data)
 
     command_parts = shlex.split(opts.agent_command)
     if not command_parts:
@@ -505,6 +550,7 @@ def main(args: list[str] | None = None) -> int:
         telegram_token=opts.telegram_token,
         state_file=channel_state_file,
         scheduled_tasks_db=scheduled_tasks_db,
+        workspace_roots=workspace_roots,
         extra_servers=config_data.get("mcp_servers"),
     )
 
@@ -526,6 +572,7 @@ def main(args: list[str] | None = None) -> int:
         channel_state_file=channel_state_file,
         stdio_limit=opts.acp_stdio_limit,
         connect_timeout=opts.acp_connect_timeout,
+        workspace_roots=workspace_roots,
     )
     scheduled_task_store = ScheduledTaskStore(scheduled_tasks_db)
     bridge = TelegramBridge(config=config, agent_service=service, scheduled_task_store=scheduled_task_store)

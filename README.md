@@ -55,6 +55,7 @@ uvx telegram-acp-bot
 
 Current interaction capabilities:
 - `/new [workspace]`, `/resume [N|workspace]`, `/session`, `/cancel`, `/stop`, `/clear`, `/restart [N [workspace]]`
+- Workspaces are confined to `ACP_WORKSPACE_ROOTS` (default: the default workspace); `/new /` or `/new ../..` is refused
 - `/mode [normal|compact|verbose]` to switch the activity display per chat
 - Interactive permission prompts with inline buttons (`Always`, `This time`, `Deny`)
 - Plain text prompts

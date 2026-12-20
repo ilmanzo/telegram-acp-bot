@@ -31,6 +31,13 @@ The bot entrypoint is `telegram-acp-bot`.
 
 - `--workspace`
   Default workspace used by `/new` when no workspace path is provided.
+  It must be inside the workspace roots.
+
+- `--workspace-roots`
+  Default: {term}`ACP_WORKSPACE_ROOTS`, otherwise the default workspace alone.
+  Directory under which every workspace must live; symlinks and `..` are resolved first.
+  Repeat the flag or separate paths with the OS path separator. Use `/` to disable confinement.
+  See {ref}`workspace-roots`.
 
 - `--permission-mode`
   Default: {term}`ACP_PERMISSION_MODE`.

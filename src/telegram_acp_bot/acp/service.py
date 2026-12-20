@@ -12,7 +12,7 @@ import mimetypes
 import os
 import signal
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import cast
 from urllib.parse import unquote, urlparse
@@ -63,6 +63,7 @@ from telegram_acp_bot.acp.protocols import (
 )
 from telegram_acp_bot.acp.session import _LiveSession, _PendingPermission
 from telegram_acp_bot.core.session_registry import SessionRegistry
+from telegram_acp_bot.core.workspace_roots import is_within_roots, resolve_roots, resolve_within_roots
 from telegram_acp_bot.logging_context import bind_log_context, log_text_preview
 from telegram_acp_bot.mcp.state import (
     load_last_session_id,
@@ -129,6 +130,7 @@ class AcpAgentService:
         channel_state_file: Path | None = None,
         stdio_limit: int = 8_388_608,
         connect_timeout: float = 30.0,
+        workspace_roots: Iterable[Path] | None = None,
         connector: AcpConnectionFactory | None = None,
         spawner: AcpSpawnFn | None = None,
     ) -> None:
@@ -136,6 +138,10 @@ class AcpAgentService:
             raise ValueError(stdio_limit)
         if connect_timeout <= 0:
             raise ValueError(connect_timeout)
+        self._workspace_roots = None if workspace_roots is None else resolve_roots(workspace_roots)
+        if self._workspace_roots is not None and not self._workspace_roots:
+            msg = "workspace_roots must not be empty; pass None to disable confinement"
+            raise ValueError(msg)
         self._registry = registry
         self._program = program
         self._args = args
@@ -159,9 +165,7 @@ class AcpAgentService:
         workspace = self._normalize_workspace(workspace)
         with bind_log_context(chat_id=chat_id):
             logger.info("Starting ACP session for chat_id=%s workspace=%s", chat_id, workspace)
-        if workspace.exists() and not workspace.is_dir():
-            raise ValueError(workspace)
-        workspace.mkdir(parents=True, exist_ok=True)
+        workspace = self._ensure_workspace_dir(workspace)
 
         async with self._chat_locks[chat_id]:
             process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
@@ -195,9 +199,7 @@ class AcpAgentService:
         workspace = self._normalize_workspace(workspace)
         with bind_log_context(chat_id=chat_id, session_id=session_id):
             logger.info("Loading ACP session for chat_id=%s session_id=%s workspace=%s", chat_id, session_id, workspace)
-        if workspace.exists() and not workspace.is_dir():
-            raise ValueError(workspace)
-        workspace.mkdir(parents=True, exist_ok=True)
+        workspace = self._ensure_workspace_dir(workspace)
 
         async with self._chat_locks[chat_id]:
             process, connection, client, output_reader, capabilities = await self._start_initialized_connection(
@@ -656,6 +658,8 @@ class AcpAgentService:
         mapped: list[ResumableSession] = []
         for info in sessions:
             item_workspace = self._workspace_from_session_cwd(info.cwd)
+            if not self._is_allowed_workspace(item_workspace):
+                continue
             if normalized_target is not None and item_workspace != normalized_target:
                 continue
             mapped.append(
@@ -684,9 +688,25 @@ class AcpAgentService:
         # while still implementing `session/list`.
         return session_capabilities.list is not False
 
-    @staticmethod
-    def _normalize_workspace(workspace: Path) -> Path:
-        return workspace.expanduser().resolve()
+    def _normalize_workspace(self, workspace: Path) -> Path:
+        """Resolve *workspace* and refuse it when it is outside the configured workspace roots."""
+        if self._workspace_roots is None:
+            return workspace.expanduser().resolve()
+        return resolve_within_roots(workspace, self._workspace_roots)
+
+    def _ensure_workspace_dir(self, workspace: Path) -> Path:
+        """Create the already-validated *workspace* and validate it once more.
+
+        The directory is created through its resolved path and re-resolved afterwards, so a
+        symlink swapped in between the check and `mkdir` cannot lead outside the roots.
+        """
+        if workspace.exists() and not workspace.is_dir():
+            raise ValueError(workspace)
+        workspace.mkdir(parents=True, exist_ok=True)
+        return self._normalize_workspace(workspace)
+
+    def _is_allowed_workspace(self, workspace: Path) -> bool:
+        return self._workspace_roots is None or is_within_roots(workspace, self._workspace_roots)
 
     @staticmethod
     def _resolved_workspace_or_none(workspace: Path | None) -> Path | None:

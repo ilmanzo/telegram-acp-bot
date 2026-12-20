@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from telegram_acp_bot import get_version, main
-from telegram_acp_bot.mcp.state import STATE_FILE_ENV, TOKEN_ENV
+from telegram_acp_bot.mcp.state import CHANNEL_WORKSPACE_ROOTS_ENV, STATE_FILE_ENV, TOKEN_ENV
 from telegram_acp_bot.telegram.bot import RESTART_EXIT_CODE
 
 CUSTOM_STDIO_LIMIT = 12_345
@@ -833,3 +833,215 @@ def _run_cli_subprocess(tmp_path: Path, argv: list[str], **env: str) -> subproce
         env=base_env | env,
         timeout=60,
     )
+
+
+WORKSPACE_ROOTS_ENV = "ACP_WORKSPACE_ROOTS"
+
+
+@pytest.fixture
+def roots_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv(WORKSPACE_ROOTS_ENV, raising=False)
+
+
+def _run_with_service_mock(mocker, argv: list[str]):
+    mock_service = mocker.patch("telegram_acp_bot.AcpAgentService")
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    assert main(["--telegram-token", "TOKEN", "--agent-command", "agent", *argv]) == 0
+    return mock_service.call_args.kwargs
+
+
+def _roots_passed(kwargs: dict) -> list[Path]:
+    return list(kwargs["workspace_roots"])
+
+
+def _channel_roots(kwargs: dict) -> str:
+    channel = next(s for s in kwargs["mcp_servers"] if s.name == "telegram-channel")
+    return {item.name: item.value for item in channel.env}[CHANNEL_WORKSPACE_ROOTS_ENV]
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_default_to_the_default_workspace(mocker, tmp_path):
+    kwargs = _run_with_service_mock(mocker, ["--workspace", str(tmp_path)])
+    assert _roots_passed(kwargs) == [tmp_path.resolve()]
+    assert _channel_roots(kwargs) == str(tmp_path.resolve())
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_default_follows_symlinked_default_workspace(mocker, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    kwargs = _run_with_service_mock(mocker, ["--workspace", str(link)])
+    assert _roots_passed(kwargs) == [real.resolve()]
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_cli_flag_is_repeatable_and_accepts_pathsep(mocker, tmp_path):
+    first, second, third = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    kwargs = _run_with_service_mock(
+        mocker,
+        [
+            "--workspace",
+            str(first),
+            "--workspace-roots",
+            str(first),
+            "--workspace-roots",
+            os.pathsep.join([str(second), str(third)]),
+        ],
+    )
+    assert _roots_passed(kwargs) == [first, second, third]
+    assert _channel_roots(kwargs) == os.pathsep.join([str(first), str(second), str(third)])
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_from_env(mocker, monkeypatch, tmp_path):
+    other = tmp_path / "other"
+    monkeypatch.setenv(WORKSPACE_ROOTS_ENV, f"{tmp_path}{os.pathsep}{other}/")
+    kwargs = _run_with_service_mock(mocker, ["--workspace", str(tmp_path)])
+    assert _roots_passed(kwargs) == [tmp_path.resolve(), other.resolve()]
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_expand_tilde_and_relative_entries(mocker, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    kwargs = _run_with_service_mock(mocker, ["--workspace", str(tmp_path / "w"), "--workspace-roots", "~/w:rel"])
+    assert _roots_passed(kwargs) == [(tmp_path / "w").resolve(), (tmp_path / "rel").resolve()]
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_from_config_file(mocker, tmp_path):
+    config_path = _write_config(
+        tmp_path,
+        {"acp": {"workspace": str(tmp_path / "w"), "workspace_roots": [str(tmp_path), str(tmp_path / "x")]}},
+    )
+    kwargs = _run_with_service_mock(mocker, ["--config", str(config_path)])
+    assert _roots_passed(kwargs) == [tmp_path.resolve(), (tmp_path / "x").resolve()]
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_precedence_cli_over_env_over_config(mocker, monkeypatch, tmp_path):
+    cli, env, cfg = tmp_path / "cli", tmp_path / "env", tmp_path / "cfg"
+    config_path = _write_config(tmp_path, {"acp": {"workspace": str(cli), "workspace_roots": [str(cfg)]}})
+    config_only = _run_with_service_mock(mocker, ["--config", str(config_path), "--workspace", str(cfg)])
+    assert _roots_passed(config_only) == [cfg]
+
+    monkeypatch.setenv(WORKSPACE_ROOTS_ENV, str(env))
+    env_wins = _run_with_service_mock(mocker, ["--config", str(config_path), "--workspace", str(env)])
+    assert _roots_passed(env_wins) == [env]
+
+    cli_wins = _run_with_service_mock(
+        mocker, ["--config", str(config_path), "--workspace", str(cli), "--workspace-roots", str(cli)]
+    )
+    assert _roots_passed(cli_wins) == [cli]
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_empty_env_counts_as_unset(mocker, monkeypatch, tmp_path):
+    monkeypatch.setenv(WORKSPACE_ROOTS_ENV, "")
+    kwargs = _run_with_service_mock(mocker, ["--workspace", str(tmp_path)])
+    assert _roots_passed(kwargs) == [tmp_path.resolve()]
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_filesystem_root_opts_out_of_confinement(mocker, tmp_path):
+    kwargs = _run_with_service_mock(mocker, ["--workspace", str(tmp_path), "--workspace-roots", "/"])
+    assert _roots_passed(kwargs) == [Path("/")]
+    assert _channel_roots(kwargs) == "/"
+
+
+@pytest.mark.usefixtures("roots_env")
+@pytest.mark.parametrize("separator_only", [os.pathsep, " ", f" {os.pathsep} "])
+def test_workspace_roots_without_any_directory_is_rejected(mocker, capsys, tmp_path, separator_only: str):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--telegram-token",
+                "TOKEN",
+                "--agent-command",
+                "agent",
+                "--workspace",
+                str(tmp_path),
+                "--workspace-roots",
+                separator_only,
+            ]
+        )
+    assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
+    assert "--workspace-roots" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_empty_config_list_is_rejected(mocker, capsys, tmp_path):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    config_path = _write_config(tmp_path, {"acp": {"workspace_roots": []}})
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--config", str(config_path), "--telegram-token", "T", "--agent-command", "a"])
+    assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
+    assert "acp.workspace_roots" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_workspace_roots_env_with_only_separators_is_rejected(mocker, monkeypatch, capsys, tmp_path):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    monkeypatch.setenv(WORKSPACE_ROOTS_ENV, os.pathsep)
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--telegram-token", "T", "--agent-command", "a", "--workspace", str(tmp_path)])
+    assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
+    assert WORKSPACE_ROOTS_ENV in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_default_workspace_outside_roots_is_rejected_at_startup(mocker, capsys, tmp_path):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    roots = tmp_path / "roots"
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--telegram-token",
+                "TOKEN",
+                "--agent-command",
+                "agent",
+                "--workspace",
+                str(tmp_path / "elsewhere"),
+                "--workspace-roots",
+                str(roots),
+            ]
+        )
+    assert exc_info.value.code == ARGPARSE_ERROR_EXIT_CODE
+    err = capsys.readouterr().err
+    assert "--workspace" in err
+    assert str(roots) in err
+
+
+@pytest.mark.usefixtures("roots_env")
+def test_default_workspace_symlink_escaping_roots_is_rejected_at_startup(mocker, capsys, tmp_path):
+    mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    roots = tmp_path / "roots"
+    roots.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (roots / "link").symlink_to(outside)
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "--telegram-token",
+                "TOKEN",
+                "--agent-command",
+                "agent",
+                "--workspace",
+                str(roots / "link"),
+                "--workspace-roots",
+                str(roots),
+            ]
+        )
+    assert "outside" in capsys.readouterr().err
+
+
+def test_broken_workspace_roots_env_does_not_break_help(monkeypatch, capsys):
+    monkeypatch.setenv(WORKSPACE_ROOTS_ENV, os.pathsep)
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--help"])
+    assert exc_info.value.code == 0
+    assert "--workspace-roots" in capsys.readouterr().out

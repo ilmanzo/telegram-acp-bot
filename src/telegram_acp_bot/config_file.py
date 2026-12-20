@@ -85,6 +85,7 @@ def _validate_acp_section(acp: dict[str, Any], path: Path) -> None:
     for key in ("agent_command", "restart_command", "log_level", "scheduled_tasks_db", "workspace"):
         if key in acp and not isinstance(acp[key], str):
             raise _err(path, f"'acp.{key}' must be a string")
+    _validate_workspace_roots(acp, path)
     if "permission_mode" in acp and acp["permission_mode"] not in _VALID_PERMISSION_MODES:
         raise _err(
             path,
@@ -112,6 +113,14 @@ def _validate_acp_section(acp: dict[str, Any], path: Path) -> None:
         isinstance(acp["connect_timeout"], bool) or not isinstance(acp["connect_timeout"], (int, float))
     ):
         raise _err(path, "'acp.connect_timeout' must be a number")
+
+
+def _validate_workspace_roots(acp: dict[str, Any], path: Path) -> None:
+    if "workspace_roots" not in acp:
+        return
+    roots = acp["workspace_roots"]
+    if not isinstance(roots, list) or not all(isinstance(x, str) for x in roots):
+        raise _err(path, "'acp.workspace_roots' must be a list of strings")
 
 
 def _validate_mcp_servers_section(servers: dict[str, Any], path: Path) -> None:

@@ -49,7 +49,8 @@ The file must be a JSON object. All keys are optional. Missing keys fall back to
     "log_level": "INFO",
     "activity_mode": "normal",
     "scheduled_tasks_db": "/home/alice/.local/state/telegram-acp-bot/scheduled-tasks.sqlite3",
-    "workspace": "/home/alice/projects"
+    "workspace": "/home/alice/projects",
+    "workspace_roots": ["/home/alice/projects", "/srv/shared"]
   }
 }
 ```
@@ -114,6 +115,13 @@ ACP_CONNECT_TIMEOUT
   Timeout in seconds for ACP initialize/new_session handshake.
   Must be a positive, finite number (default `30`); `0`, negative values, `nan`, `inf` or non-numeric text are rejected at startup with an error naming the variable.
 
+ACP_WORKSPACE_ROOTS
+  Directories under which every workspace must live, separated by the OS path separator (`:` on Linux and macOS).
+  Applies to `/new`, `/resume`, `/restart N [workspace]`, to sessions listed for resuming, and to the files the MCP attachment tool may read.
+  Symlinks, `..` and `~` are resolved first, so a path is allowed only if its real location is a root or inside one.
+  Default: the default workspace (`--workspace`) alone.
+  Set a root of `/` to disable confinement. See {ref}`workspace-roots`.
+
 ACP_LOG_LEVEL
   Application log level.
   Common values: `DEBUG`, `INFO`, `WARNING`, `ERROR`.
@@ -170,6 +178,32 @@ Key flags that map to config file or environment variable equivalents:
 | `--activity-mode` / `-m` | `ACP_ACTIVITY_MODE` | `acp.activity_mode` |
 | `--scheduled-tasks-db` | `ACP_SCHEDULED_TASKS_DB` | `acp.scheduled_tasks_db` |
 | `--workspace` | — | `acp.workspace` |
+| `--workspace-roots` | `ACP_WORKSPACE_ROOTS` | `acp.workspace_roots` |
+
+(workspace-roots)=
+## Workspace roots
+
+Workspaces are confined. A workspace chosen with `/new`, `/resume` or `/restart N [workspace]` is accepted only if its real location, after resolving `~`, relative paths, `..` and symlinks, is one of the configured roots or inside one. A rejected path creates nothing on disk, and the reply lists the allowed roots.
+
+```text
+/new /
+Invalid workspace: `/` is outside the allowed workspace roots: `/home/alice/projects`
+```
+
+Rules:
+
+- **Default**: when nothing is configured, the only root is the default workspace (`--workspace` / `acp.workspace`, the current directory if unset). Directories created by `/new` therefore live under it.
+- **Several roots**: repeat `--workspace-roots`, separate paths with the OS path separator in {term}`ACP_WORKSPACE_ROOTS` or in one `--workspace-roots` value, or use a list in `acp.workspace_roots`. Precedence is CLI flag, then environment variable, then config file, then the default.
+- **Default workspace**: it must be inside the roots. The bot refuses to start otherwise.
+- **Missing roots** are fine: a root that does not exist yet is created on first use like any other workspace.
+- **Resuming**: sessions whose stored workspace is outside the roots are not listed, and loading one is refused.
+- **Attachments**: with {term}`ACP_TELEGRAM_CHANNEL_ALLOW_PATH` enabled, the MCP `path` input may only read files inside the roots and only up to 50 MiB. Larger files, or files outside the roots, are refused; use `data_base64` otherwise.
+
+```{warning}
+Breaking change: earlier versions accepted any path. If you relied on `/new /some/where/else`, add that directory to the roots. To restore the old unrestricted behaviour, set a root of `/` (for example `ACP_WORKSPACE_ROOTS=/`). That lets any allowed Telegram user, and the agent through approved tool calls, use any directory the bot user can access, and makes the `file://` attachment guard and the MCP `path` guard meaningless.
+```
+
+Known limits: confinement covers where the agent is started and which files the bot sends on its behalf. It does not sandbox the agent process itself, which can still read whatever the bot user can read through its own tools. Use the agent's own sandbox for that. The path check and the directory creation are not atomic; the bot re-checks the path after creating it, but another process of the same user racing with symlinks could still leave an empty directory outside the roots.
 
 ## Migration guide
 
@@ -240,8 +274,9 @@ For adding external MCP servers, see {doc}`mcp`.
   Default behavior is disabled, so agents must use `data_base64`.
 - {term}`ACP_TELEGRAM_CHANNEL_STATE_FILE` points to runtime state used to resolve session routing for MCP calls.
 - {term}`ACP_TELEGRAM_BOT_TOKEN` is the token consumed by the MCP server when calling Telegram Bot API.
+- `ACP_TELEGRAM_CHANNEL_WORKSPACE_ROOTS` holds the resolved workspace roots (see {ref}`workspace-roots`), separated by the OS path separator. The bot injects it into the internal MCP server; do not set it yourself. When it is missing or empty, `path` input is refused.
 
 Security notes:
 
-- Keep {term}`ACP_TELEGRAM_CHANNEL_ALLOW_PATH` disabled unless your agent is trusted to read local files.
+- Keep {term}`ACP_TELEGRAM_CHANNEL_ALLOW_PATH` disabled unless your agent is trusted to read local files. When enabled, reads are limited to the {ref}`workspace roots <workspace-roots>` and to 50 MiB per file.
 - {term}`ACP_TELEGRAM_CHANNEL_STATE_FILE` and {term}`ACP_TELEGRAM_BOT_TOKEN` are typically managed by the bot process and should not be shared across unrelated runtimes.
