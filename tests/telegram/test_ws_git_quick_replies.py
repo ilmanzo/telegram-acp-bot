@@ -445,7 +445,7 @@ async def test_ws_callback_edge_cases(tmp_path: Path):
     assert query_fail.answers[-1] == "Failed to switch workspace."
 
 
-async def test_git_diff_truncation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+async def test_git_diff_spillover_document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     bridge = make_bridge()
     update = make_update(with_message=True)
     await bridge.new_session(update, make_context(args=[str(tmp_path)]))
@@ -458,7 +458,9 @@ async def test_git_diff_truncation(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(bridge, "_run_git_command", fake_huge_diff)
     await bridge.git(update, make_context(args=["diff"]))
-    assert "... (truncated)" in update.message.replies[0]
+    assert "Full output attached as document" in update.message.replies[0]
+    assert len(update.message.documents) == 1
+    assert update.message.documents[0].filename == "unstaged_changes.diff"
 
 
 async def test_quick_reply_callback_edge_cases():

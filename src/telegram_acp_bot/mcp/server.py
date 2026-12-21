@@ -23,6 +23,10 @@ from telegram_acp_bot.mcp.tools.attachments import (
     register_attachment_tools,
     telegram_send_attachment,
 )
+from telegram_acp_bot.mcp.tools.diff import (
+    register_diff_tools,
+    telegram_send_diff,
+)
 from telegram_acp_bot.mcp.tools.quick_replies import (
     register_quick_replies_tools,
     telegram_send_quick_replies,
@@ -80,12 +84,14 @@ __all__ = [
     "mcp",
     "parse_utc_timestamp",
     "register_attachment_tools",
+    "register_diff_tools",
     "register_reaction_tools",
     "register_scheduling_tools",
     "resolve_run_at",
     "schedule_task",
     "telegram_channel_info",
     "telegram_send_attachment",
+    "telegram_send_diff",
     "telegram_send_quick_replies",
     "telegram_set_message_reaction",
     "timedelta",
@@ -112,6 +118,7 @@ def telegram_channel_info() -> dict[str, object]:
         "supported_reaction_emojis": STANDARD_REACTION_EMOJI_LIST,
         "supports_scheduled_tasks": True,
         "supports_followup_buttons": True,
+        "supports_diff_delivery": True,
         "status": "active",
     }
 
@@ -120,6 +127,7 @@ register_attachment_tools(mcp)
 register_reaction_tools(mcp)
 register_scheduling_tools(mcp)
 register_quick_replies_tools(mcp)
+register_diff_tools(mcp)
 
 
 def main() -> None:

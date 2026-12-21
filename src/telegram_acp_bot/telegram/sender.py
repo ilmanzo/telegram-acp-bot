@@ -23,7 +23,12 @@ from telegramify_markdown import convert, split_entities, utf16_len
 
 from telegram_acp_bot.acp.models import AgentReply, FilePayload, ImagePayload
 from telegram_acp_bot.core.conversation import ConversationKey
-from telegram_acp_bot.telegram.constants import TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
+from telegram_acp_bot.telegram.constants import (
+    SPILLOVER_NOTICE,
+    SPILLOVER_PREVIEW_CHARS,
+    SPILLOVER_THRESHOLD_CHARS,
+    TELEGRAM_MAX_UTF16_MESSAGE_LENGTH,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +36,34 @@ logger = logging.getLogger(__name__)
 _IMAGE_EXTENSION_OVERRIDES = {"image/jpeg": "jpg"}
 
 type RenderedChunk = tuple[str, list[MessageEntity] | None]
+
+
+_MIN_DIFF_SAMPLE_LINES = 3
+_MAX_DIFF_HEADER_SEARCH_LINES = 10
+
+
+def is_diff_text(text: str) -> bool:
+    """Detect whether `text` is predominantly a diff."""
+    stripped = text.strip()
+    if stripped.startswith(("diff --git", "--- ", "Index: ")):
+        return True
+    lines = stripped.splitlines()
+    return len(lines) >= _MIN_DIFF_SAMPLE_LINES and any(
+        line.startswith("@@ ") for line in lines[:_MAX_DIFF_HEADER_SEARCH_LINES]
+    )
+
+
+def format_spillover_preview(text: str, max_chars: int = SPILLOVER_PREVIEW_CHARS) -> str:
+    """Create a truncated preview of `text` with a spillover notice."""
+    if len(text) <= max_chars:
+        return text + SPILLOVER_NOTICE
+    cutoff = text.rfind("\n", 0, max_chars)
+    if cutoff <= 0:
+        cutoff = max_chars
+    preview = text[:cutoff].rstrip()
+    if preview.count("```") % 2 != 0:
+        preview += "\n```"
+    return preview + SPILLOVER_NOTICE
 
 
 class SendTarget(Protocol):
@@ -236,36 +269,91 @@ class Sender:
         return first_message
 
     @staticmethod
-    async def send_markdown(
+    async def send_markdown_with_spillover(
         target: SendTarget,
         text: str,
         *,
         reply_markup: InlineKeyboardMarkup | None = None,
+        threshold: int = SPILLOVER_THRESHOLD_CHARS,
+        filename: str | None = None,
+    ) -> Message | None:
+        """Send `text` as markdown; if it exceeds `threshold`, send a preview and attach full document."""
+        if len(text) <= threshold:
+            return await Sender.send_markdown(target, text, reply_markup=reply_markup)
+
+        doc_filename = filename or ("output.diff" if is_diff_text(text) else "output.txt")
+        preview_text = format_spillover_preview(text)
+        first_message = await Sender.send_markdown(target, preview_text, reply_markup=reply_markup)
+
+        input_file = InputFile(BytesIO(text.encode("utf-8")), filename=doc_filename)
+        try:
+            await target.document(input_file)
+        except TelegramError:
+            logger.warning("Failed to send spillover document %r", doc_filename, exc_info=True)
+
+        return first_message
+
+    @staticmethod
+    async def send_markdown(  # noqa: PLR0913
+        target: SendTarget,
+        text: str,
+        *,
+        reply_markup: InlineKeyboardMarkup | None = None,
+        spillover: bool = False,
+        spillover_threshold: int = SPILLOVER_THRESHOLD_CHARS,
+        spillover_filename: str | None = None,
     ) -> Message | None:
         """Render Markdown `text` (plain on failure) and send it to `target`."""
+        if spillover and len(text) > spillover_threshold:
+            return await Sender.send_markdown_with_spillover(
+                target,
+                text,
+                reply_markup=reply_markup,
+                threshold=spillover_threshold,
+                filename=spillover_filename,
+            )
         return await Sender.send_chunks(target, Sender.render_markdown_chunks_or_plain(text), reply_markup=reply_markup)
 
     @staticmethod
-    async def reply_markdown(
-        message: Message, *, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    async def reply_markdown(  # noqa: PLR0913
+        message: Message,
+        *,
+        text: str,
+        reply_markup: InlineKeyboardMarkup | None = None,
+        spillover: bool = False,
+        spillover_threshold: int = SPILLOVER_THRESHOLD_CHARS,
+        spillover_filename: str | None = None,
     ) -> Message | None:
         """Reply to `message` with Markdown `text`. Returns the first sent message."""
-        return await Sender.send_markdown(Sender.reply_to(message), text, reply_markup=reply_markup)
+        return await Sender.send_markdown(
+            Sender.reply_to(message),
+            text,
+            reply_markup=reply_markup,
+            spillover=spillover,
+            spillover_threshold=spillover_threshold,
+            spillover_filename=spillover_filename,
+        )
 
     @staticmethod
-    async def send_markdown_to_chat(
+    async def send_markdown_to_chat(  # noqa: PLR0913
         *,
         bot: Bot,
         key: ConversationKey,
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
         reply_to_message_id: int | None = None,
+        spillover: bool = False,
+        spillover_threshold: int = SPILLOVER_THRESHOLD_CHARS,
+        spillover_filename: str | None = None,
     ) -> Message | None:
         """Send Markdown `text` to a conversation. Returns the first sent message."""
         return await Sender.send_markdown(
             Sender.chat(bot, key, reply_to_message_id=reply_to_message_id),
             text,
             reply_markup=reply_markup,
+            spillover=spillover,
+            spillover_threshold=spillover_threshold,
+            spillover_filename=spillover_filename,
         )
 
     @staticmethod

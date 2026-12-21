@@ -13,7 +13,7 @@ from telegram.ext import Application
 from telegram_acp_bot.acp.models import AgentReply, FilePayload, ImagePayload
 from telegram_acp_bot.telegram import sender as sender_module
 from telegram_acp_bot.telegram.constants import TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
-from telegram_acp_bot.telegram.sender import Sender
+from telegram_acp_bot.telegram.sender import Sender, format_spillover_preview, is_diff_text
 from tests.telegram.support import TEST_KEY, DummyBot, make_bridge, make_update
 
 pytestmark = pytest.mark.asyncio
@@ -266,3 +266,93 @@ async def test_reply_target_forwards_reply_markup():
     await Sender.send_markdown(Sender.reply_to(update.message), "hello", reply_markup=markup)
 
     assert update.message.reply_kwargs[0]["reply_markup"] is markup
+
+
+async def test_is_diff_text():
+    assert is_diff_text("diff --git a/foo b/foo\nindex 123..456") is True
+    assert is_diff_text("--- a/foo\n+++ b/foo\n@@ -1,3 +1,3 @@") is True
+    assert is_diff_text("Index: foo.txt\n===...\n--- foo.txt") is True
+    assert is_diff_text("some header\nline 1\n@@ -1 +1 @@\nline 2") is True
+    assert is_diff_text("Just regular chat text\nSecond line\nThird line") is False
+    assert is_diff_text("short") is False
+
+
+async def test_format_spillover_preview():
+    short = "hello world"
+    assert format_spillover_preview(short, max_chars=100) == "hello world\n\n*(Full output attached as document)*"
+
+    long_lines = "\n".join(f"line {i}" for i in range(100))
+    preview = format_spillover_preview(long_lines, max_chars=50)
+    assert "\n\n*(Full output attached as document)*" in preview
+    assert len(preview) < len(long_lines)
+
+    # Balanced code block
+    unclosed = "```python\nx = 1\n" + ("y = 2\n" * 50)
+    preview_code = format_spillover_preview(unclosed, max_chars=40)
+    assert preview_code.count("```") % 2 == 0
+
+    # No newline break fallback
+    solid = "a" * 100
+    preview_solid = format_spillover_preview(solid, max_chars=30)
+    assert preview_solid.startswith("a" * 30)
+
+
+async def test_send_markdown_with_spillover_short_and_long():
+    update = make_update()
+    assert update.message is not None
+
+    # Short text (<= threshold): sent as regular text, no document
+    short_text = "short response"
+    msg = await Sender.send_markdown_with_spillover(Sender.reply_to(update.message), short_text, threshold=100)
+    assert msg is not None
+    assert update.message.replies == [short_text]
+    assert update.message.documents == []
+
+    # Long diff text (> threshold): sent as preview + .diff document
+    diff_text = "diff --git a/x b/x\n" + ("+line\n" * 50)
+    await Sender.send_markdown_with_spillover(Sender.reply_to(update.message), diff_text, threshold=50)
+    assert len(update.message.documents) == 1
+    doc = cast(InputFile, update.message.documents[0])
+    assert doc.filename == "output.diff"
+
+    # Long regular text (> threshold) with custom filename
+    long_text = "regular text\n" + ("more text\n" * 50)
+    await Sender.send_markdown_with_spillover(
+        Sender.reply_to(update.message), long_text, threshold=50, filename="custom.txt"
+    )
+    assert len(update.message.documents) == TWO_ATTACHMENTS
+    doc2 = cast(InputFile, update.message.documents[1])
+    assert doc2.filename == "custom.txt"
+
+
+async def test_send_markdown_with_spillover_document_failure_is_logged(caplog):
+    bot = DummyBot()
+    bot.document_error = BadRequest("File too big")
+    target = Sender.chat(cast(Bot, bot), TEST_KEY, reply_to_message_id=None)
+
+    long_text = "text\n" * 100
+    msg = await Sender.send_markdown_with_spillover(target, long_text, threshold=50)
+    assert msg is not None
+    assert bot.sent_documents == []
+    assert "Failed to send spillover document" in caplog.text
+
+
+async def test_sender_methods_forward_spillover_parameter():
+    update = make_update()
+    assert update.message is not None
+
+    # send_markdown with spillover=True
+    long_text = "hello\n" * 100
+    await Sender.send_markdown(Sender.reply_to(update.message), long_text, spillover=True, spillover_threshold=50)
+    assert len(update.message.documents) == 1
+
+    # reply_markdown with spillover=True
+    await Sender.reply_markdown(update.message, text=long_text, spillover=True, spillover_threshold=50)
+    assert len(update.message.documents) == TWO_ATTACHMENTS
+
+    # send_markdown_to_chat with spillover=True
+    bot = DummyBot()
+    await Sender.send_markdown_to_chat(
+        bot=cast(Bot, bot), key=TEST_KEY, text=long_text, spillover=True, spillover_threshold=50
+    )
+    assert len(bot.sent_documents) == 1
