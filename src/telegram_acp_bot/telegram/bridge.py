@@ -1371,6 +1371,9 @@ class TelegramBridge:
 
                 if pending is None:
                     return
+                if self._prompt_queue.dequeued_by_key.get(key) is not pending:
+                    # /abort dropped the dequeued prompt while the previous reply was being dispatched.
+                    return
 
                 await self._clear_busy_button(pending)
             except BaseException:

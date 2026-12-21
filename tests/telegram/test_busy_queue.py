@@ -1372,3 +1372,46 @@ async def test_drop_pending_clears_notice_and_drops_prompt():
     assert cleared[-1][1] == BUSY_NOT_QUEUED_TEXT
     assert TEST_KEY not in queue.pending_by_key
     assert await queue.drop_pending(TEST_KEY) is False
+
+
+async def test_abort_during_dispatch_discards_dequeued_prompt(mocker):
+    service = BlockingService()
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace=".", activity_mode="verbose"),
+        agent_service=cast(AgentService, service),
+    )
+    bot = DummyBot()
+    bridge._app = cast(Application, SimpleNamespace(bot=bot))
+
+    update_one = make_update(chat_id=TEST_CHAT_ID, text="first")
+    update_two = make_update(chat_id=TEST_CHAT_ID, text="second")
+    context = make_context(application=SimpleNamespace(bot=bot))
+
+    dispatch_entered = asyncio.Event()
+    release_dispatch = asyncio.Event()
+    original_dispatch_reply = bridge._dispatch_reply
+
+    async def delayed_dispatch_reply(*, key: ConversationKey, update: Update, reply: AgentReply) -> None:
+        dispatch_entered.set()
+        await release_dispatch.wait()
+        await original_dispatch_reply(key=key, update=update, reply=reply)
+
+    mocker.patch.object(bridge, "_dispatch_reply", side_effect=delayed_dispatch_reply)
+
+    task_one = asyncio.create_task(bridge.on_message(update_one, context))
+    await service._prompt_started.wait()
+    await bridge.on_message(update_two, context)
+
+    service.release()
+    await dispatch_entered.wait()
+    assert bridge._prompt_queue.dequeued_by_key[TEST_KEY].prompt_input.text == "second"
+
+    dropped = await bridge._prompt_queue.drop_pending(TEST_KEY)
+    assert dropped
+
+    release_dispatch.set()
+    await task_one
+
+    assert service.prompts == ["first"]
+    assert TEST_KEY not in bridge._prompt_queue.pending_by_key
+    assert TEST_KEY not in bridge._prompt_queue.dequeued_by_key
