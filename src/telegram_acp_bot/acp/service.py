@@ -897,15 +897,12 @@ class AcpAgentService:
         for key, live in self._live_by_key.items():
             if live.acp_session_id != session_id:
                 continue
-            if (
-                live.permission_mode == "approve"
-                or live.active_prompt_auto_approve
-                or is_read_only_tool_call(tool_call)
-            ):
+            auto_approved = live.permission_mode == "approve" or live.active_prompt_auto_approve
+            if live.permission_mode == "deny" and not auto_approved:
+                return self._build_permission_response(options=tuple(options), action="deny")
+            if auto_approved or is_read_only_tool_call(tool_call):
                 auto_action = self._auto_approve_action(tuple(options))
                 return self._build_permission_response(options=tuple(options), action=auto_action)
-            if live.permission_mode == "deny":
-                return self._build_permission_response(options=tuple(options), action="deny")
 
             request_id = uuid4().hex[:12]
             future: asyncio.Future[RequestPermissionResponse] = asyncio.get_running_loop().create_future()

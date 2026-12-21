@@ -107,6 +107,7 @@ ACP_RESTART_COMMAND
 ACP_PERMISSION_MODE
   Default permission policy for ACP tool calls.
   Allowed values: `ask`, `approve`, `deny`.
+  In `ask` mode, tool calls the bot classifies as read-only (read/search/think kinds, or simple read-only shell commands such as `cat`, `grep` or `git status`) run without a prompt. `deny` rejects every tool call that is not already auto-approved, including those read-only calls. Read-only classification is a convenience, not a sandbox.
 
 ACP_PERMISSION_EVENT_OUTPUT
   Permission/tool event log output mode.

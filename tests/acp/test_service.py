@@ -935,13 +935,15 @@ async def test_decide_permission_states(tmp_path: Path):
     assert asked_mode.outcome.outcome == "cancelled"
 
     # In ask mode, read-only tool calls are auto-approved without asking
-    ro_tool = ToolCall(title="cat file.txt", tool_call_id="tc-ro", kind="execute")
+    ro_tool = ToolCall(title="run", tool_call_id="tc-ro", kind="execute", raw_input={"command": "cat file.txt"})
     approved_ro = await service._decide_permission("perm", [option], ro_tool)
     assert approved_ro.outcome.outcome == "selected"
 
     live.permission_mode = "deny"
     denied_session = await service._decide_permission("perm", [option], tool_call)
     assert denied_session.outcome.outcome == "cancelled"
+    denied_read_only = await service._decide_permission("perm", [option], ro_tool)
+    assert denied_read_only.outcome.outcome == "cancelled"
 
     live.active_prompt_auto_approve = True
     approved_prompt = await service._decide_permission("perm", [option], tool_call)
