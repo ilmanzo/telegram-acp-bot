@@ -431,6 +431,48 @@ async def test_scheduler_marks_task_done_on_success(tmp_path: Path):
     assert stored.status == "done"
 
 
+async def test_scheduler_keeps_polling_after_claim_error(tmp_path: Path, mocker):
+    store = ScheduledTaskStore(tmp_path / "scheduled.sqlite3")
+    store.initialize()
+    task = store.create_task(
+        chat_id=TEST_CHAT_ID,
+        anchor_message_id=11,
+        mode="notify",
+        notify_text="first",
+        run_at=datetime.now(UTC) - timedelta(seconds=1),
+    )
+    original_claim = store.claim_due_tasks
+    attempts = 0
+
+    def flaky_claim(*, now, limit):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError()
+        return original_claim(now=now, limit=limit)
+
+    mocker.patch.object(store, "claim_due_tasks", side_effect=flaky_claim)
+    log_exception = mocker.patch("telegram_acp_bot.scheduled_tasks.scheduler.logger.exception")
+    executed: list[str] = []
+
+    async def executor(claimed: ScheduledTask) -> None:
+        executed.append(claimed.id)
+
+    scheduler = ScheduledTaskScheduler(
+        store=store,
+        runner=ScheduledTaskRunner(executor),
+        poll_interval_seconds=0.01,
+    )
+
+    await scheduler.start()
+    stored = await wait_for_task_status(store, task.id, expected_status="done")
+    await scheduler.stop()
+
+    assert log_exception.call_count == 1
+    assert executed == [task.id]
+    assert stored.status == "done"
+
+
 async def test_scheduler_marks_task_failed_on_execution_error(tmp_path: Path):
     store = ScheduledTaskStore(tmp_path / "scheduled.sqlite3")
     store.initialize()

@@ -107,14 +107,22 @@ async def schedule_task(  # noqa: PLR0911,PLR0913
     }
 
 
+_STORES: dict[tuple[str, int], ScheduledTaskStore] = {}
+
+
 def load_scheduled_task_store() -> ScheduledTaskStore:
-    """Load and initialize the scheduled-task store for MCP scheduling tools."""
+    """Return the initialized scheduled-task store for the configured database, creating it once."""
 
     db_path_raw = os.getenv(ACP_SCHEDULED_TASKS_DB_ENV, "").strip()
     if not db_path_raw:
         raise RuntimeError(MISSING_SCHEDULED_DB_ERROR)
-    store = ScheduledTaskStore(Path(db_path_raw).expanduser(), max_tasks_per_chat=load_max_tasks_per_chat())
-    store.initialize()
+    max_tasks_per_chat = load_max_tasks_per_chat()
+    cache_key = (db_path_raw, max_tasks_per_chat)
+    store = _STORES.get(cache_key)
+    if store is None:
+        store = ScheduledTaskStore(Path(db_path_raw).expanduser(), max_tasks_per_chat=max_tasks_per_chat)
+        store.initialize()
+        _STORES[cache_key] = store
     return store
 
 

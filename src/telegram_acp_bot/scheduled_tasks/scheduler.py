@@ -81,15 +81,19 @@ class ScheduledTaskScheduler:
 
     async def _run_loop(self) -> None:
         while True:
-            claimed = await asyncio.to_thread(
-                self._store.claim_due_tasks,
-                now=utc_now(),
-                limit=self._claim_limit,
-            )
-            for task in claimed:
-                active = asyncio.create_task(self._run_claimed_task(task))
-                self._active_runs.add(active)
-                active.add_done_callback(self._active_runs.discard)
+            try:
+                claimed = await asyncio.to_thread(
+                    self._store.claim_due_tasks,
+                    now=utc_now(),
+                    limit=self._claim_limit,
+                )
+            except Exception:
+                logger.exception("Failed to claim due scheduled tasks; retrying after poll interval")
+            else:
+                for task in claimed:
+                    active = asyncio.create_task(self._run_claimed_task(task))
+                    self._active_runs.add(active)
+                    active.add_done_callback(self._active_runs.discard)
             await asyncio.sleep(self._poll_interval_seconds)
 
     async def _run_claimed_task(self, task: ScheduledTask) -> None:
