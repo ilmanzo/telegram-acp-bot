@@ -45,7 +45,7 @@ Authorization is not part of the key: `TelegramBridge._require_access` checks th
 
 ## `Sender` (`telegram/sender.py`)
 
-Renders Markdown into Telegram entities, splits it to the 4096 UTF-16 unit limit, and delivers text, images and files. Every outbound path goes through a *target* that exposes the same three operations (text, photo, document):
+Renders Markdown into Telegram entities, splits it to the 4096 UTF-16 unit limit, and delivers text, images and files. When the rendered text needs more than `MAX_INLINE_MESSAGES` messages, `Sender.send_markdown` sends only the first one inline and attaches the full output as a document. Every outbound path goes through a *target* that exposes the same three operations (text, photo, document):
 
 - `Sender.reply_to(message)` replies to an incoming message (`Message.reply_*`).
 - `Sender.chat(bot, key, reply_to_message_id=None)` sends to a conversation (`Bot.send_*`, with the topic of `key`), optionally anchored to an earlier message.

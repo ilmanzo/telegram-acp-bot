@@ -12,8 +12,8 @@ from telegram.ext import Application
 
 from telegram_acp_bot.acp.models import AgentReply, FilePayload, ImagePayload
 from telegram_acp_bot.telegram import sender as sender_module
-from telegram_acp_bot.telegram.constants import TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
-from telegram_acp_bot.telegram.sender import Sender, format_spillover_preview, is_diff_text
+from telegram_acp_bot.telegram.constants import MAX_INLINE_MESSAGES, TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
+from telegram_acp_bot.telegram.sender import Sender, is_diff_text
 from tests.telegram.support import TEST_KEY, DummyBot, make_bridge, make_update
 
 pytestmark = pytest.mark.asyncio
@@ -277,82 +277,93 @@ async def test_is_diff_text():
     assert is_diff_text("short") is False
 
 
-async def test_format_spillover_preview():
-    short = "hello world"
-    assert format_spillover_preview(short, max_chars=100) == "hello world\n\n*(Full output attached as document)*"
-
-    long_lines = "\n".join(f"line {i}" for i in range(100))
-    preview = format_spillover_preview(long_lines, max_chars=50)
-    assert "\n\n*(Full output attached as document)*" in preview
-    assert len(preview) < len(long_lines)
-
-    # Balanced code block
-    unclosed = "```python\nx = 1\n" + ("y = 2\n" * 50)
-    preview_code = format_spillover_preview(unclosed, max_chars=40)
-    assert preview_code.count("```") % 2 == 0
-
-    # No newline break fallback
-    solid = "a" * 100
-    preview_solid = format_spillover_preview(solid, max_chars=30)
-    assert preview_solid.startswith("a" * 30)
-
-
-async def test_send_markdown_with_spillover_short_and_long():
+async def test_long_reply_within_inline_limit_is_split_without_attachment(mocker):
+    mocker.patch.object(sender_module, "convert", side_effect=RuntimeError("bad"))
     update = make_update()
     assert update.message is not None
+    text = _long_text()
+    chunks = len(Sender.render_markdown_chunks_or_plain(text))
+    assert 1 < chunks <= MAX_INLINE_MESSAGES
 
-    # Short text (<= threshold): sent as regular text, no document
-    short_text = "short response"
-    msg = await Sender.send_markdown_with_spillover(Sender.reply_to(update.message), short_text, threshold=100)
-    assert msg is not None
-    assert update.message.replies == [short_text]
+    await Sender.reply_markdown(update.message, text=text)
+
+    assert len(update.message.replies) == chunks
     assert update.message.documents == []
 
-    # Long diff text (> threshold): sent as preview + .diff document
-    diff_text = "diff --git a/x b/x\n" + ("+line\n" * 50)
-    await Sender.send_markdown_with_spillover(Sender.reply_to(update.message), diff_text, threshold=50)
-    assert len(update.message.documents) == 1
-    doc = cast(InputFile, update.message.documents[0])
-    assert doc.filename == "output.diff"
 
-    # Long regular text (> threshold) with custom filename
-    long_text = "regular text\n" + ("more text\n" * 50)
-    await Sender.send_markdown_with_spillover(
-        Sender.reply_to(update.message), long_text, threshold=50, filename="custom.txt"
-    )
-    assert len(update.message.documents) == TWO_ATTACHMENTS
-    doc2 = cast(InputFile, update.message.documents[1])
-    assert doc2.filename == "custom.txt"
-
-
-async def test_send_markdown_with_spillover_document_failure_is_logged(caplog):
-    bot = DummyBot()
-    bot.document_error = BadRequest("File too big")
-    target = Sender.chat(cast(Bot, bot), TEST_KEY, reply_to_message_id=None)
-
-    long_text = "text\n" * 100
-    msg = await Sender.send_markdown_with_spillover(target, long_text, threshold=50)
-    assert msg is not None
-    assert bot.sent_documents == []
-    assert "Failed to send spillover document" in caplog.text
-
-
-async def test_sender_methods_forward_spillover_parameter():
+async def test_overflowing_reply_sends_first_message_and_document(mocker):
+    mocker.patch.object(sender_module, "convert", side_effect=RuntimeError("bad"))
     update = make_update()
     assert update.message is not None
+    text = _long_text() * (MAX_INLINE_MESSAGES + 1)
 
-    # send_markdown with spillover=True
-    long_text = "hello\n" * 100
-    await Sender.send_markdown(Sender.reply_to(update.message), long_text, spillover=True, spillover_threshold=50)
+    await Sender.reply_markdown(update.message, text=text)
+
+    assert len(update.message.replies) == 1
     assert len(update.message.documents) == 1
+    assert cast(InputFile, update.message.documents[0]).filename == "output.txt"
+    assert update.message.document_captions == [f"Full output attached ({len(text)} characters)."]
 
-    # reply_markdown with spillover=True
-    await Sender.reply_markdown(update.message, text=long_text, spillover=True, spillover_threshold=50)
-    assert len(update.message.documents) == TWO_ATTACHMENTS
 
-    # send_markdown_to_chat with spillover=True
+async def test_overflowing_diff_is_attached_as_diff_document(mocker):
+    mocker.patch.object(sender_module, "convert", side_effect=RuntimeError("bad"))
+    update = make_update()
+    assert update.message is not None
+    diff_text = "diff --git a/x b/x\n" + ("+line\n" * (10 * TELEGRAM_MAX_UTF16_MESSAGE_LENGTH))
+
+    await Sender.reply_markdown(update.message, text=diff_text)
+
+    assert len(update.message.replies) == 1
+    assert cast(InputFile, update.message.documents[0]).filename == "output.diff"
+
+
+async def test_overflowing_reply_document_failure_is_logged(mocker, caplog):
+    mocker.patch.object(sender_module, "convert", side_effect=RuntimeError("bad"))
     bot = DummyBot()
+    bot.document_error = BadRequest("File too big")
+    text = _long_text() * (MAX_INLINE_MESSAGES + 1)
+
+    first = await Sender.send_markdown_to_chat(bot=cast(Bot, bot), key=TEST_KEY, text=text)
+
+    assert first is not None
+    assert len(bot.sent_messages) == 1
+    assert bot.sent_documents == []
+    assert "Failed to send overflow document" in caplog.text
+
+
+async def test_overflowing_reply_sends_document_with_caption_to_chat(mocker):
+    mocker.patch.object(sender_module, "convert", side_effect=RuntimeError("bad"))
+    bot = DummyBot()
+    text = _long_text() * (MAX_INLINE_MESSAGES + 1)
+
     await Sender.send_markdown_to_chat(
-        bot=cast(Bot, bot), key=TEST_KEY, text=long_text, spillover=True, spillover_threshold=50
+        bot=cast(Bot, bot), key=TEST_KEY, text=text, reply_to_message_id=ANCHOR_MESSAGE_ID
     )
+
+    assert len(bot.sent_messages) == 1
     assert len(bot.sent_documents) == 1
+    assert bot.sent_documents[0]["caption"] == f"Full output attached ({len(text)} characters)."
+    assert bot.sent_documents[0]["reply_to_message_id"] == ANCHOR_MESSAGE_ID
+
+
+async def test_rendered_fenced_block_splits_across_inline_chunks():
+    update = make_update()
+    assert update.message is not None
+    code = "\n".join(f"line {index}" for index in range(1500))
+    text = f"Here is the change:\n```diff\n{code}\n```"
+
+    await Sender.reply_markdown(update.message, text=text)
+
+    assert 1 < len(update.message.replies) <= MAX_INLINE_MESSAGES
+    assert update.message.documents == []
+    joined = "".join(update.message.replies)
+    assert "line 0" in joined
+    assert "line 1499" in joined
+    for kwargs in update.message.reply_kwargs:
+        entities = kwargs.get("entities")
+        if entities is None:
+            continue
+        for entity in cast(list[object], entities):
+            assert entity.offset + entity.length <= len(
+                update.message.replies[update.message.reply_kwargs.index(kwargs)]
+            )

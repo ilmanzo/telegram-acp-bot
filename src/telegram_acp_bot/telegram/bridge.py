@@ -79,7 +79,6 @@ from telegram_acp_bot.telegram.constants import (
     BUSY_STILL_QUEUED_TEXT,
     CALLBACK_DATA_PARTS,
     KIND_LABELS,
-    MAX_GIT_DIFF_CHARS,
     MAX_RESTART_ARGS,
     MAX_RESUME_ARGS,
     PERMISSION_CALLBACK_PARTS,
@@ -419,20 +418,6 @@ class TelegramBridge:
             await self._reply(update, f"Git diff in `{cwd}`:\nNo changes.")
             return
         label = "staged changes" if is_staged else "unstaged changes"
-        if len(result) > MAX_GIT_DIFF_CHARS:
-            diff_filename = f"{'staged_changes' if is_staged else 'unstaged_changes'}.diff"
-            target = (
-                Sender.reply_to(update.message)
-                if update.message is not None
-                else Sender.chat(self._app.bot, self._key(update))
-            )
-            header = f"Git diff ({label}) in `{cwd}` ({len(result)} chars):"
-            await Sender.send_markdown_with_spillover(
-                target,
-                f"{header}\n```diff\n{result}\n```",
-                filename=diff_filename,
-            )
-            return
         await self._reply(update, f"Git diff ({label}) in `{cwd}`:\n```diff\n{result}\n```")
 
     async def _git_log(self, *, update: Update, cwd: Path) -> None:
@@ -1419,7 +1404,7 @@ class TelegramBridge:
                 reply_markup=reply_markup,
             )
             if anchor_message_id is None:
-                sent_message = await self._reply(update, reply.text, reply_markup=reply_markup, spillover=True)
+                sent_message = await self._reply(update, reply.text, reply_markup=reply_markup)
                 anchor_message_id = None if sent_message is None else sent_message.message_id
             if anchor_message_id is not None:
                 await self._bind_pending_scheduled_tasks(key=key, anchor_message_id=anchor_message_id)
@@ -2024,22 +2009,18 @@ class TelegramBridge:
         update: Update,
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
-        spillover: bool = False,
     ) -> Message | None:
-        return await TelegramBridge._reply_message(
-            update.message, text, reply_markup=reply_markup, spillover=spillover
-        )
+        return await TelegramBridge._reply_message(update.message, text, reply_markup=reply_markup)
 
     @staticmethod
     async def _reply_message(
         message: Message | None,
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
-        spillover: bool = False,
     ) -> Message | None:
         if message is None:
             return None
-        return await Sender.reply_markdown(message, text=text, reply_markup=reply_markup, spillover=spillover)
+        return await Sender.reply_markdown(message, text=text, reply_markup=reply_markup)
 
     @staticmethod
     async def _reply_activity_block(
@@ -2394,7 +2375,6 @@ class TelegramBridge:
                 key=key,
                 text=reply.text,
                 reply_to_message_id=reply_to_message_id,
-                spillover=True,
             )
 
     @staticmethod

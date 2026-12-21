@@ -113,6 +113,7 @@ class DummyMessage:
         self.fail_entities = False
         self.photos: list[object] = []
         self.documents: list[object] = []
+        self.document_captions: list[str | None] = []
         self.photo_error: Exception | None = None
         self.document_error: Exception | None = None
 
@@ -134,10 +135,11 @@ class DummyMessage:
             raise self.photo_error
         self.photos.append(photo)
 
-    async def reply_document(self, *, document: object) -> None:
+    async def reply_document(self, *, document: object, caption: str | None = None) -> None:
         if self.document_error is not None:
             raise self.document_error
         self.documents.append(document)
+        self.document_captions.append(caption)
 
 
 class DummyDownloadedFile:

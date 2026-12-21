@@ -24,9 +24,8 @@ from telegramify_markdown import convert, split_entities, utf16_len
 from telegram_acp_bot.acp.models import AgentReply, FilePayload, ImagePayload
 from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.telegram.constants import (
-    SPILLOVER_NOTICE,
-    SPILLOVER_PREVIEW_CHARS,
-    SPILLOVER_THRESHOLD_CHARS,
+    MAX_INLINE_MESSAGES,
+    OVERFLOW_ATTACHMENT_CAPTION,
     TELEGRAM_MAX_UTF16_MESSAGE_LENGTH,
 )
 
@@ -53,19 +52,6 @@ def is_diff_text(text: str) -> bool:
     )
 
 
-def format_spillover_preview(text: str, max_chars: int = SPILLOVER_PREVIEW_CHARS) -> str:
-    """Create a truncated preview of `text` with a spillover notice."""
-    if len(text) <= max_chars:
-        return text + SPILLOVER_NOTICE
-    cutoff = text.rfind("\n", 0, max_chars)
-    if cutoff <= 0:
-        cutoff = max_chars
-    preview = text[:cutoff].rstrip()
-    if preview.count("```") % 2 != 0:
-        preview += "\n```"
-    return preview + SPILLOVER_NOTICE
-
-
 class SendTarget(Protocol):
     """Where outbound content goes: a reply to a message, or a chat."""
 
@@ -79,7 +65,7 @@ class SendTarget(Protocol):
 
     async def photo(self, input_file: InputFile) -> object: ...
 
-    async def document(self, input_file: InputFile) -> object: ...
+    async def document(self, input_file: InputFile, *, caption: str | None = None) -> object: ...
 
 
 @dataclass(frozen=True)
@@ -105,8 +91,9 @@ class _ReplyTarget:
     async def photo(self, input_file: InputFile) -> object:
         return await self.message.reply_photo(photo=input_file)
 
-    async def document(self, input_file: InputFile) -> object:
-        return await self.message.reply_document(document=input_file)
+    async def document(self, input_file: InputFile, *, caption: str | None = None) -> object:
+        kwargs: dict[str, Any] = {} if caption is None else {"caption": caption}
+        return await self.message.reply_document(document=input_file, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -142,8 +129,10 @@ class _ChatTarget:
     async def photo(self, input_file: InputFile) -> object:
         return await self.bot.send_photo(chat_id=self.key.chat_id, photo=input_file, **self._reply_kwargs())
 
-    async def document(self, input_file: InputFile) -> object:
-        return await self.bot.send_document(chat_id=self.key.chat_id, document=input_file, **self._reply_kwargs())
+    async def document(self, input_file: InputFile, *, caption: str | None = None) -> object:
+        return await self.bot.send_document(
+            chat_id=self.key.chat_id, document=input_file, caption=caption, **self._reply_kwargs()
+        )
 
 
 class Sender:
@@ -269,91 +258,53 @@ class Sender:
         return first_message
 
     @staticmethod
-    async def send_markdown_with_spillover(
+    async def send_markdown(
         target: SendTarget,
         text: str,
         *,
         reply_markup: InlineKeyboardMarkup | None = None,
-        threshold: int = SPILLOVER_THRESHOLD_CHARS,
-        filename: str | None = None,
     ) -> Message | None:
-        """Send `text` as markdown; if it exceeds `threshold`, send a preview and attach full document."""
-        if len(text) <= threshold:
-            return await Sender.send_markdown(target, text, reply_markup=reply_markup)
+        """Render Markdown `text` (plain on failure) and send it to `target`.
 
-        doc_filename = filename or ("output.diff" if is_diff_text(text) else "output.txt")
-        preview_text = format_spillover_preview(text)
-        first_message = await Sender.send_markdown(target, preview_text, reply_markup=reply_markup)
-
-        input_file = InputFile(BytesIO(text.encode("utf-8")), filename=doc_filename)
+        Text that fits in at most `MAX_INLINE_MESSAGES` messages is split across the chat.
+        Anything longer keeps only the first message inline and is also attached as a document.
+        """
+        chunks = Sender.render_markdown_chunks_or_plain(text)
+        if len(chunks) <= MAX_INLINE_MESSAGES:
+            return await Sender.send_chunks(target, chunks, reply_markup=reply_markup)
+        first_message = await Sender.send_chunks(target, chunks[:1], reply_markup=reply_markup)
+        filename = "output.diff" if is_diff_text(text) else "output.txt"
+        input_file = InputFile(BytesIO(text.encode("utf-8")), filename=filename)
         try:
-            await target.document(input_file)
+            await target.document(input_file, caption=OVERFLOW_ATTACHMENT_CAPTION.format(char_count=len(text)))
         except TelegramError:
-            logger.warning("Failed to send spillover document %r", doc_filename, exc_info=True)
-
+            logger.warning("Failed to send overflow document %r", filename, exc_info=True)
         return first_message
 
     @staticmethod
-    async def send_markdown(  # noqa: PLR0913
-        target: SendTarget,
-        text: str,
-        *,
-        reply_markup: InlineKeyboardMarkup | None = None,
-        spillover: bool = False,
-        spillover_threshold: int = SPILLOVER_THRESHOLD_CHARS,
-        spillover_filename: str | None = None,
-    ) -> Message | None:
-        """Render Markdown `text` (plain on failure) and send it to `target`."""
-        if spillover and len(text) > spillover_threshold:
-            return await Sender.send_markdown_with_spillover(
-                target,
-                text,
-                reply_markup=reply_markup,
-                threshold=spillover_threshold,
-                filename=spillover_filename,
-            )
-        return await Sender.send_chunks(target, Sender.render_markdown_chunks_or_plain(text), reply_markup=reply_markup)
-
-    @staticmethod
-    async def reply_markdown(  # noqa: PLR0913
+    async def reply_markdown(
         message: Message,
         *,
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
-        spillover: bool = False,
-        spillover_threshold: int = SPILLOVER_THRESHOLD_CHARS,
-        spillover_filename: str | None = None,
     ) -> Message | None:
         """Reply to `message` with Markdown `text`. Returns the first sent message."""
-        return await Sender.send_markdown(
-            Sender.reply_to(message),
-            text,
-            reply_markup=reply_markup,
-            spillover=spillover,
-            spillover_threshold=spillover_threshold,
-            spillover_filename=spillover_filename,
-        )
+        return await Sender.send_markdown(Sender.reply_to(message), text, reply_markup=reply_markup)
 
     @staticmethod
-    async def send_markdown_to_chat(  # noqa: PLR0913
+    async def send_markdown_to_chat(
         *,
         bot: Bot,
         key: ConversationKey,
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
         reply_to_message_id: int | None = None,
-        spillover: bool = False,
-        spillover_threshold: int = SPILLOVER_THRESHOLD_CHARS,
-        spillover_filename: str | None = None,
     ) -> Message | None:
         """Send Markdown `text` to a conversation. Returns the first sent message."""
         return await Sender.send_markdown(
             Sender.chat(bot, key, reply_to_message_id=reply_to_message_id),
             text,
             reply_markup=reply_markup,
-            spillover=spillover,
-            spillover_threshold=spillover_threshold,
-            spillover_filename=spillover_filename,
         )
 
     @staticmethod

@@ -210,7 +210,7 @@ class _CompactActivityModeHandler(_ActivityModeHandler):
                 return status_msg_id
             with suppress(TelegramError):
                 await app.bot.delete_message(chat_id=key.chat_id, message_id=status_msg_id)
-        sent_message = await self._bridge._reply(update, text, reply_markup=reply_markup, spillover=True)
+        sent_message = await self._bridge._reply(update, text, reply_markup=reply_markup)
         return None if sent_message is None else sent_message.message_id
 
     async def _clear_status(self, key: ConversationKey) -> None:
