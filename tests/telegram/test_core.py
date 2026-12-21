@@ -31,6 +31,7 @@ async def test_start_and_help():
     assert update.message is not None
     assert "Send a message to start in the default workspace" in update.message.replies[0]
     assert "Commands:" in update.message.replies[1]
+    assert "/abort" in update.message.replies[1]
     assert "/cancel" in update.message.replies[1]
     assert "/mode" in update.message.replies[1]
     assert "/yolo" in update.message.replies[1]
@@ -529,6 +530,7 @@ async def test_denied_paths_for_other_handlers():
     await bridge.new_session(update, make_context(args=["/tmp"]))
     await bridge.resume_session(update, make_context(args=["/tmp"]))
     await bridge.session(update, context)
+    await bridge.abort(update, context)
     await bridge.cancel(update, context)
     await bridge.stop(update, context)
     await bridge.clear(update, context)
@@ -536,6 +538,7 @@ async def test_denied_paths_for_other_handlers():
 
     assert update.message is not None
     assert update.message.replies == [
+        "Access denied for this bot.",
         "Access denied for this bot.",
         "Access denied for this bot.",
         "Access denied for this bot.",

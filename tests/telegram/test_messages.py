@@ -1953,6 +1953,7 @@ async def test_cancel_stop_clear_without_session():
     update = make_update()
     context = make_context()
 
+    await bridge.abort(update, context)
     await bridge.cancel(update, context)
     await bridge.stop(update, context)
     await bridge.clear(update, context)
@@ -1960,6 +1961,7 @@ async def test_cancel_stop_clear_without_session():
 
     assert update.message is not None
     assert update.message.replies == [
+        "No active session. Use /new first.",
         "No active session. Use /new first.",
         "No active session. Use /new first.",
         "No active session. Use /new first.",
@@ -2804,3 +2806,108 @@ async def test_schedule_prompt_shows_usage_when_time_parse_returns_none(tmp_path
 
     assert update.message is not None
     assert "Usage:" in update.message.replies[-1]
+
+
+async def test_abort_command_with_session():
+    bridge = make_bridge()
+    update = make_update()
+
+    await bridge.new_session(update, make_context())
+    await bridge.abort(update, make_context())
+
+    assert update.message is not None
+    assert "Session started:" in update.message.replies[0]
+    assert update.message.replies[1] == "Aborted current operation."
+
+
+async def test_abort_command_when_queue_dropped():
+    bridge = make_bridge()
+    update = make_update(with_message=True)
+    # fake prompt in queue
+    pending = _PendingPrompt(
+        prompt_input=_PromptInput(key=TEST_KEY, text="queued", images=(), files=()),
+        update=update,
+        token="tok",
+    )
+    await bridge._prompt_queue.replace_pending(TEST_KEY, pending)
+
+    await bridge.abort(update, make_context())
+    assert update.message is not None
+    assert update.message.replies[-1] == "Aborted current operation."
+
+
+async def test_on_abort_callback():
+    bridge = make_bridge()
+    update = make_update(with_message=True)
+    await bridge.new_session(update, make_context())
+
+    # 1. callback query with message
+    callback = DummyCallbackQuery("abort|stop")
+    callback.message = update.message
+    cb_update = cast(
+        Update,
+        SimpleNamespace(
+            effective_user=SimpleNamespace(id=1),
+            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
+            callback_query=callback,
+            message=None,
+        ),
+    )
+    await bridge.on_abort_callback(cb_update, make_context())
+    assert callback.answers[-1] == "Aborted."
+    assert callback.edited_text == "🛑 Aborted current operation."
+
+    # 2. callback query without message
+    callback2 = DummyCallbackQuery("abort|stop")
+    callback2.message = None
+    cb_update2 = cast(
+        Update,
+        SimpleNamespace(
+            effective_user=SimpleNamespace(id=1),
+            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
+            callback_query=callback2,
+            message=None,
+        ),
+    )
+    await bridge.on_abort_callback(cb_update2, make_context())
+    assert callback2.answers[-1] == "Aborted."
+
+    # 3. callback query access denied
+    denied_bridge = make_bridge(allowed_ids={999})
+    cb_denied = cast(
+        Update,
+        SimpleNamespace(
+            effective_user=SimpleNamespace(id=1),
+            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
+            callback_query=DummyCallbackQuery("abort|stop"),
+            message=None,
+        ),
+    )
+    await denied_bridge.on_abort_callback(cb_denied, make_context())
+
+    # 4. callback query query is None
+    no_query = cast(
+        Update,
+        SimpleNamespace(
+            effective_user=SimpleNamespace(id=1),
+            effective_chat=SimpleNamespace(id=TEST_CHAT_ID),
+            callback_query=None,
+            message=None,
+        ),
+    )
+    await bridge.on_abort_callback(no_query, make_context())
+
+    # 5. callback query missing chat
+    no_chat_query = DummyCallbackQuery("abort|stop")
+    no_chat_query.message = None
+    no_chat_update = cast(
+        Update,
+        SimpleNamespace(
+            effective_user=SimpleNamespace(id=1),
+            effective_chat=None,
+            callback_query=no_chat_query,
+            message=None,
+        ),
+    )
+    await bridge.on_abort_callback(no_chat_update, make_context())
+    assert no_chat_query.answers[-1] == "Missing chat."

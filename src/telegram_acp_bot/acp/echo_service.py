@@ -91,6 +91,9 @@ class EchoAgentService:
         del key
         return True
 
+    async def abort(self, *, key: ConversationKey) -> bool:
+        return await self.cancel(key=key)
+
     async def cancel(self, *, key: ConversationKey) -> bool:
         return self._registry.get(key) is not None
 

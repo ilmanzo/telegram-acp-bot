@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from telegram_acp_bot.telegram import prompt_queue as prompt_queue_module
+
 # ruff: noqa: F403, F405, I001
 
 from tests.telegram.support import *
@@ -1345,3 +1347,28 @@ async def test_stale_send_now_on_replaced_notice_answers_not_queued():
 
     service.release()
     await task_one
+
+
+async def test_drop_pending_clears_notice_and_drops_prompt():
+    cleared = []
+
+    async def fake_clear(pending, *, text):
+        cleared.append((pending, text))
+
+    async def fake_run(**kwargs):
+        pass
+
+    queue = prompt_queue_module.PromptQueue(run=fake_run, clear_notice=fake_clear)
+    assert await queue.drop_pending(TEST_KEY) is False
+
+    pending = _PendingPrompt(
+        prompt_input=_PromptInput(key=TEST_KEY, text="queued", images=(), files=()),
+        update=make_update(),
+        token="tok",
+    )
+    await queue.replace_pending(TEST_KEY, pending)
+    assert await queue.drop_pending(TEST_KEY) is True
+    assert len(cleared) >= 1
+    assert cleared[-1][1] == BUSY_NOT_QUEUED_TEXT
+    assert TEST_KEY not in queue.pending_by_key
+    assert await queue.drop_pending(TEST_KEY) is False

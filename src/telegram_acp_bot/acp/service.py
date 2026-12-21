@@ -115,6 +115,20 @@ def _kill_process(process: ProcessLike) -> None:
             raise
 
 
+def _send_signal_to_process(process: ProcessLike, sig: signal.Signals) -> None:
+    sender = getattr(process, "send_signal", None)
+    if callable(sender):
+        try:
+            sender(sig)
+        except OSError as exc:
+            if not _is_missing_process_error(exc):
+                raise
+    elif sig == signal.SIGKILL:
+        _kill_process(process)
+    else:
+        _terminate_process(process)
+
+
 class AcpAgentService:
     """ACP-backed service to manage one running agent session per conversation.
 
@@ -345,6 +359,17 @@ class AcpAgentService:
         if live is None:
             return None
         return live.supports_load_session
+
+    async def abort(self, *, key: ConversationKey, sig: signal.Signals = signal.SIGINT) -> bool:
+        live = self._live_by_key.get(key)
+        if live is None:
+            return False
+
+        self._signal_group(live.process, sig=sig)
+        self._cancel_pending_permissions(key)
+        with contextlib.suppress(Exception):
+            await self._send_cancel(live)
+        return True
 
     async def cancel(self, *, key: ConversationKey) -> bool:
         live = self._live_by_key.get(key)
@@ -702,16 +727,22 @@ class AcpAgentService:
             logger.debug("Ignoring error while closing ACP connection", exc_info=True)
 
     @staticmethod
-    def _signal_group(process: ProcessLike, *, force: bool) -> None:
-        """Send SIGTERM (or SIGKILL if `force`) to the agent's process group.
+    def _signal_group(
+        process: ProcessLike,
+        *,
+        force: bool = False,
+        sig: signal.Signals = signal.SIGTERM,
+    ) -> None:
+        """Send signal (SIGTERM or `sig`, or SIGKILL if `force`) to the agent's process group.
 
         Falls back to signalling only the process when the group cannot be signalled
         (or on platforms without process groups).
         """
+        target_sig = signal.SIGKILL if force else sig
         pid: int | None = getattr(process, "pid", None)
         if hasattr(os, "killpg") and pid is not None:
             try:
-                _killpg_if_present(pid, signal.SIGKILL if force else signal.SIGTERM)
+                _killpg_if_present(pid, target_sig)
             except OSError:
                 if process.returncode is not None:
                     logger.warning("Could not signal ACP process group: pid=%s force=%s", pid, force, exc_info=True)
@@ -720,10 +751,12 @@ class AcpAgentService:
                 return
         if process.returncode is not None:
             return
-        if force:
+        if force or target_sig == signal.SIGKILL:
             _kill_process(process)
-        else:
+        elif target_sig == signal.SIGTERM:
             _terminate_process(process)
+        else:
+            _send_signal_to_process(process, target_sig)
 
     async def _start_initialized_connection(
         self,

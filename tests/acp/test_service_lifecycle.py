@@ -275,3 +275,65 @@ async def test_shutdown_uses_pid_as_pgid_without_getpgid(monkeypatch):
     await service._shutdown(process)
 
     assert [pgid for pgid, _ in signalled] == [777, 777]
+
+
+async def test_send_signal_to_process_cases():
+    from telegram_acp_bot.acp.service import _send_signal_to_process
+
+    # 1. Process with send_signal that succeeds
+    signals_sent = []
+    class SendingProcess:
+        def send_signal(self, sig):
+            signals_sent.append(sig)
+    _send_signal_to_process(SendingProcess(), signal.SIGINT)
+    assert signals_sent == [signal.SIGINT]
+
+    # 2. Process with send_signal that raises missing process error (ignored)
+    class VanishedProcess:
+        def send_signal(self, sig):
+            raise ProcessLookupError(errno.ESRCH, "No such process")
+    _send_signal_to_process(VanishedProcess(), signal.SIGINT)
+
+    # 3. Process with send_signal that raises unexpected error (propagated)
+    class ErrorProcess:
+        def send_signal(self, sig):
+            raise PermissionError(errno.EPERM, "denied")
+    with pytest.raises(PermissionError):
+        _send_signal_to_process(ErrorProcess(), signal.SIGINT)
+
+    # 4. Process without send_signal, SIGKILL
+    proc_kill = FakeProcess()
+    _send_signal_to_process(proc_kill, signal.SIGKILL)
+    assert proc_kill.killed
+
+    # 5. Process without send_signal, other signal
+    proc_term = FakeProcess()
+    _send_signal_to_process(proc_term, signal.SIGINT)
+    assert proc_term.terminated
+
+
+async def test_signal_group_without_killpg(monkeypatch):
+    monkeypatch.delattr(os, "killpg", raising=False)
+    signals = []
+    class SignalProcess:
+        pid = 123
+        returncode = None
+        def send_signal(self, sig):
+            signals.append(sig)
+
+    AcpAgentService._signal_group(SignalProcess(), sig=signal.SIGINT)
+    assert signals == [signal.SIGINT]
+
+
+async def test_service_abort_signals_and_cancels(tmp_path: Path):
+    process = FakeProcess(pid=999)
+    connection = FakeConnection(session_id="s-abort")
+    service = make_service(process, connection)
+
+    assert await service.abort(key=ConversationKey(1)) is False
+
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
+    assert await service.abort(key=ConversationKey(1)) is True
+    assert connection.prompt_calls[-1] == "cancel:s-abort"
+    # Verify registry is preserved
+    assert service.get_workspace(key=ConversationKey(1)) == tmp_path

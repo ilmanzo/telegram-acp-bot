@@ -168,6 +168,7 @@ class TelegramBridge:
         app.add_handler(CommandHandler("git", self.git))
         app.add_handler(CommandHandler("session", self.session))
         app.add_handler(CommandHandler("status", self.status))
+        app.add_handler(CommandHandler("abort", self.abort))
         app.add_handler(CommandHandler("cancel", self.cancel))
         app.add_handler(CommandHandler("stop", self.stop))
         app.add_handler(CommandHandler("clear", self.clear))
@@ -179,6 +180,7 @@ class TelegramBridge:
         app.add_handler(CallbackQueryHandler(self.on_busy_callback, pattern=r"^busy\|"))
         app.add_handler(CallbackQueryHandler(self.on_ws_callback, pattern=r"^ws\|"))
         app.add_handler(CallbackQueryHandler(self.on_quick_reply_callback, pattern=r"^qr\|"))
+        app.add_handler(CallbackQueryHandler(self.on_abort_callback, pattern=r"^abort\|"))
         app.add_handler(
             MessageHandler((filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, self.on_message)
         )
@@ -217,7 +219,7 @@ class TelegramBridge:
             update,
             "Commands: /new [workspace], /resume [N|workspace], /ws [alias], /git [status|diff|log|commit], "
             "/schedule <time> <prompt>, /scheduled, /mode [normal|compact|verbose], /yolo [on|off], "
-            "/session, /status, /cancel, /stop, /clear, /reset, /restart [N [workspace]], /help",
+            "/session, /status, /abort, /cancel, /stop, /clear, /reset, /restart [N [workspace]], /help",
         )
 
     async def mode(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -829,6 +831,41 @@ class TelegramBridge:
             return utc_now() + delta
         except OverflowError:
             return None
+
+    async def abort(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        del context
+        if not await self._require_access(update):
+            return
+
+        key = self._key(update)
+        dropped = await self._prompt_queue.drop_pending(key)
+        aborted = await self._agent_service.abort(key=key)
+        await self._activity_handler(key=key).clear_chat_state(key=key)
+        if aborted or dropped:
+            await self._reply(update, "Aborted current operation.")
+            return
+        await self._reply(update, "No active session. Use /new first.")
+
+    async def on_abort_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        del context
+        query = update.callback_query
+        if query is None or not await self._require_access(update):
+            return
+
+        key = self._key_from_update_or_query(update=update, query=query)
+        if key is None:
+            await query.answer("Missing chat.")
+            return
+
+        await query.answer("Aborted.")
+        await self._prompt_queue.drop_pending(key)
+        await self._agent_service.abort(key=key)
+        await self._activity_handler(key=key).clear_chat_state(key=key)
+        if query.message is not None:
+            with suppress(TelegramError):
+                await query.edit_message_text("🛑 Aborted current operation.")
+        else:
+            await self._reply(update, "Aborted current operation.")
 
     async def cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context

@@ -17,7 +17,7 @@ from typing import Protocol
 from telegram import Bot, Update
 
 from telegram_acp_bot.core.conversation import ConversationKey
-from telegram_acp_bot.telegram.constants import BUSY_REPLACED_TEXT, BUSY_SENT_TEXT
+from telegram_acp_bot.telegram.constants import BUSY_NOT_QUEUED_TEXT, BUSY_REPLACED_TEXT, BUSY_SENT_TEXT
 from telegram_acp_bot.telegram.models import _PendingPrompt, _PromptInput
 
 logger = logging.getLogger(__name__)
@@ -77,6 +77,16 @@ class PromptQueue:
         else:
             self.dequeued_by_key.pop(key, None)
         return pending
+
+    async def drop_pending(self, key: ConversationKey) -> bool:
+        """Drop any pending or dequeued prompt for `key`, clearing notification if present."""
+        pending = self.pending_by_key.pop(key, None)
+        dequeued = self.dequeued_by_key.pop(key, None)
+        target = pending or dequeued
+        if target is not None:
+            await self._clear_notice(target, text=BUSY_NOT_QUEUED_TEXT)
+            return True
+        return False
 
     def finish_dequeue(self, key: ConversationKey) -> None:
         """Forget the dequeued prompt of `key`."""

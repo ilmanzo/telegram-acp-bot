@@ -126,3 +126,12 @@ async def test_echo_service_clear_and_reset(tmp_path: Path) -> None:
     assert await service.clear(key=ConversationKey(1)) is True
     assert await service.reset(key=ConversationKey(1)) is True
     assert service.get_workspace(key=ConversationKey(1)) == workspace
+
+
+async def test_echo_service_abort(tmp_path: Path) -> None:
+    service = EchoAgentService(SessionRegistry())
+    assert await service.abort(key=ConversationKey(1)) is False
+
+    workspace = tmp_path / "echo-abort"
+    await service.new_session(key=ConversationKey(1), workspace=workspace)
+    assert await service.abort(key=ConversationKey(1)) is True

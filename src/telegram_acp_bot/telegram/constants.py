@@ -10,6 +10,9 @@ WS_CALLBACK_PREFIX = "ws"
 QR_CALLBACK_PREFIX = "qr"
 WS_GRID_COLUMNS = 2
 QR_GRID_COLUMNS = 2
+ABORT_CALLBACK_PREFIX = "abort"
+ABORT_CALLBACK_PARTS = 2
+ABORT_BUTTON_TEXT = "🛑 Stop"
 MAX_GIT_DIFF_CHARS = 3500
 CALLBACK_DATA_PARTS = 2
 PERMISSION_CALLBACK_PARTS = 3
@@ -41,6 +44,7 @@ BOT_COMMANDS: tuple[tuple[str, str], ...] = (
     ("git", "Run fast git operations [status|diff|log|commit]"),
     ("session", "Show the active session workspace"),
     ("status", "Show agent runtime status (PID, memory, queue)"),
+    ("abort", "Force-abort the active agent process and clear prompt queue"),
     ("cancel", "Cancel the current agent operation"),
     ("stop", "Stop the current session"),
     ("clear", "Clear agent context without restarting session"),

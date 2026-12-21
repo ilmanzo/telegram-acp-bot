@@ -11,11 +11,12 @@ import asyncio
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
-from telegram import Bot, InlineKeyboardMarkup, Message, Update
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.error import TelegramError
 
 from telegram_acp_bot.acp.models import AgentActivityBlock, PermissionRequest
 from telegram_acp_bot.core.conversation import ConversationKey
+from telegram_acp_bot.telegram.constants import ABORT_BUTTON_TEXT, ABORT_CALLBACK_PREFIX
 from telegram_acp_bot.telegram.models import _QueuedVerboseBlock, _VerboseActivityMessage
 from telegram_acp_bot.telegram.sender import Sender
 
@@ -107,6 +108,12 @@ class _CompactActivityModeHandler(_ActivityModeHandler):
         self._status_label: dict[ConversationKey, str] = {}
         self._status_tasks: dict[ConversationKey, asyncio.Task[None]] = {}
 
+    @staticmethod
+    def _stop_keyboard() -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton(ABORT_BUTTON_TEXT, callback_data=f"{ABORT_CALLBACK_PREFIX}|stop")]]
+        )
+
     async def on_permission_request(
         self,
         *,
@@ -155,12 +162,17 @@ class _CompactActivityModeHandler(_ActivityModeHandler):
             existing_msg_id = self._status_msg_id.get(key)
             if existing_msg_id is None:
                 with suppress(TelegramError):
-                    msg = await Sender.chat(app.bot, key).text(status_text)
+                    msg = await Sender.chat(app.bot, key).text(status_text, reply_markup=self._stop_keyboard())
                     existing_msg_id = msg.message_id
                     self._status_msg_id[key] = existing_msg_id
             else:
                 with suppress(TelegramError):
-                    await app.bot.edit_message_text(chat_id=key.chat_id, message_id=existing_msg_id, text=status_text)
+                    await app.bot.edit_message_text(
+                        chat_id=key.chat_id,
+                        message_id=existing_msg_id,
+                        text=status_text,
+                        reply_markup=self._stop_keyboard(),
+                    )
             if existing_msg_id is not None:
                 self._ensure_animation(key=key, message_id=existing_msg_id)
 
