@@ -108,9 +108,12 @@ from telegram_acp_bot.telegram.models import (
     _ResumeArgs,
 )
 from telegram_acp_bot.telegram.prompt_queue import PromptQueue
-from telegram_acp_bot.telegram.sender import Sender
+from telegram_acp_bot.telegram.sender import Sender, SendTarget
 
 logger = logging.getLogger(__name__)
+
+# Only fresh messages are handled: editing a command or message must not run it again.
+MESSAGE_FILTER = filters.UpdateType.MESSAGE
 APP_NOT_RUNNING_ERROR = "application is not running"
 SCHEDULED_CHAT_BUSY_ERROR = "chat is busy"
 SCHEDULED_PROMPT_TRY_LOCK_TIMEOUT_SECONDS = 1e-9
@@ -155,24 +158,24 @@ class TelegramBridge:
 
     def install(self, app: Application) -> None:
         self._app = app
-        app.add_handler(CommandHandler("start", self.start))
-        app.add_handler(CommandHandler("help", self.help))
-        app.add_handler(CommandHandler("new", self.new_session))
-        app.add_handler(CommandHandler("resume", self.resume_session))
-        app.add_handler(CommandHandler("schedule", self.schedule_prompt))
-        app.add_handler(CommandHandler("scheduled", self.scheduled))
-        app.add_handler(CommandHandler("mode", self.mode))
-        app.add_handler(CommandHandler("yolo", self.yolo))
-        app.add_handler(CommandHandler("ws", self.ws))
-        app.add_handler(CommandHandler("git", self.git))
-        app.add_handler(CommandHandler("session", self.session))
-        app.add_handler(CommandHandler("status", self.status))
-        app.add_handler(CommandHandler("abort", self.abort))
-        app.add_handler(CommandHandler("cancel", self.cancel))
-        app.add_handler(CommandHandler("stop", self.stop))
-        app.add_handler(CommandHandler("clear", self.clear))
-        app.add_handler(CommandHandler("reset", self.reset))
-        app.add_handler(CommandHandler("restart", self.restart))
+        app.add_handler(CommandHandler("start", self.start, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("help", self.help, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("new", self.new_session, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("resume", self.resume_session, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("schedule", self.schedule_prompt, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("scheduled", self.scheduled, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("mode", self.mode, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("yolo", self.yolo, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("ws", self.ws, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("git", self.git, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("session", self.session, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("status", self.status, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("abort", self.abort, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("cancel", self.cancel, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("stop", self.stop, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("clear", self.clear, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("reset", self.reset, filters=MESSAGE_FILTER))
+        app.add_handler(CommandHandler("restart", self.restart, filters=MESSAGE_FILTER))
         app.add_handler(CallbackQueryHandler(self.on_permission_callback, pattern=r"^perm\|"))
         app.add_handler(CallbackQueryHandler(self.on_resume_callback, pattern=r"^resume\|"))
         app.add_handler(CallbackQueryHandler(self.on_scheduled_callback, pattern=r"^scheduled\|"))
@@ -181,7 +184,10 @@ class TelegramBridge:
         app.add_handler(CallbackQueryHandler(self.on_quick_reply_callback, pattern=r"^qr\|"))
         app.add_handler(CallbackQueryHandler(self.on_abort_callback, pattern=r"^abort\|"))
         app.add_handler(
-            MessageHandler((filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, self.on_message)
+            MessageHandler(
+                (filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND & MESSAGE_FILTER,
+                self.on_message,
+            )
         )
         app.add_error_handler(self.on_error)
 
@@ -1749,9 +1755,10 @@ class TelegramBridge:
             )
 
     async def _send_attachments(self, update: Update, reply: AgentReply) -> None:
-        if update.message is None:
+        target = self._target_for_update(update)
+        if target is None:
             return
-        await Sender.send_attachments(Sender.reply_to(update.message), reply)
+        await Sender.send_attachments(target, reply)
 
     @staticmethod
     def _permission_keyboard(request: PermissionRequest) -> InlineKeyboardMarkup:
@@ -2004,13 +2011,28 @@ class TelegramBridge:
         resume_index = raw_index
         return _RestartArgs(resume_index=resume_index, workspace=workspace)
 
-    @staticmethod
+    def _target_for_update(self, update: Update) -> SendTarget | None:
+        """Where to send a reply for `update`: the message itself, or the chat for callback updates."""
+        if update.message is not None:
+            return Sender.reply_to(update.message)
+        if self._app is None:
+            return None
+        try:
+            key = self._key(update)
+        except ChatRequiredError:
+            return None
+        return Sender.chat(self._app.bot, key)
+
     async def _reply(
+        self,
         update: Update,
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
     ) -> Message | None:
-        return await TelegramBridge._reply_message(update.message, text, reply_markup=reply_markup)
+        target = self._target_for_update(update)
+        if target is None:
+            return None
+        return await Sender.send_markdown(target, text, reply_markup=reply_markup)
 
     @staticmethod
     async def _reply_message(

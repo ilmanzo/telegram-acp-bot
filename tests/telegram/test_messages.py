@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import httpx
+from telegram import Update
 from telegram.error import NetworkError, TimedOut
+from telegram.ext import CommandHandler, MessageHandler, filters
 
 from telegram_acp_bot.scheduled_tasks import MAX_TASK_TEXT_LENGTH, ScheduledTaskStore
 from telegram_acp_bot.scheduled_tasks.models import RUN_AT_PAST_TOLERANCE
@@ -2051,7 +2053,15 @@ async def test_reply_with_no_message_object():
 
 async def test_reply_agent_with_no_message_object():
     update = make_update(with_message=False)
-    await TelegramBridge._reply(update, "x")
+    assert await make_bridge()._reply(update, "x") is None
+
+
+async def test_reply_without_message_or_chat_returns_none():
+    bridge = make_bridge()
+    bridge._app = cast(Application, SimpleNamespace(bot=DummyBot()))
+    update = cast(Update, SimpleNamespace(effective_chat=None, message=None, callback_query=None))
+
+    assert await bridge._reply(update, "x") is None
 
 
 async def test_reply_agent_uses_entities_split_flow(monkeypatch: pytest.MonkeyPatch):
@@ -2066,7 +2076,7 @@ async def test_reply_agent_uses_entities_split_flow(monkeypatch: pytest.MonkeyPa
         lambda text, entities, max_utf16_len: [("hello ", entities), ("world", [])],
     )
 
-    await TelegramBridge._reply(update, "hello world")
+    await make_bridge()._reply(update, "hello world")
 
     assert update.message.replies == ["hello ", "world"]
     assert "entities" in update.message.reply_kwargs[0]
@@ -2085,7 +2095,7 @@ async def test_reply_agent_falls_back_to_plain_text_on_convert_error(
 
     monkeypatch.setattr(sender_module, "convert", boom)
 
-    await TelegramBridge._reply(update, "*x*")
+    await make_bridge()._reply(update, "*x*")
 
     assert update.message.reply_kwargs[-1] == {}
     assert update.message.replies[-1] == "*x*"
@@ -2096,7 +2106,7 @@ async def test_reply_falls_back_to_plain_when_entity_send_fails():
     assert update.message is not None
     update.message.fail_entities = True
 
-    await TelegramBridge._reply(update, "*x*")
+    await make_bridge()._reply(update, "*x*")
 
     assert "entities" in update.message.reply_kwargs[-2]
     assert update.message.reply_kwargs[-1] == {}
@@ -2114,7 +2124,7 @@ async def test_reply_agent_falls_back_to_plain_when_convert_fails(
 
     monkeypatch.setattr(sender_module, "convert", boom)
 
-    await TelegramBridge._reply(update, "*x*")
+    await make_bridge()._reply(update, "*x*")
 
     assert update.message.reply_kwargs[-1] == {}
     assert update.message.replies[-1] == "*x*"
@@ -2200,6 +2210,49 @@ async def test_build_application_installs_handlers():
     assert app.update_processor.max_concurrent_updates > 1
     assert isinstance(app.bot.rate_limiter, AIORateLimiter)
     assert bridge.on_error in app.error_handlers
+
+
+async def test_build_application_ignores_edited_messages():
+    bridge = make_bridge()
+    config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".")
+
+    app = build_application(config, bridge)
+    handlers = app.handlers[0]
+    command_handler = next(handler for handler in handlers if isinstance(handler, CommandHandler))
+    message_handler = next(handler for handler in handlers if isinstance(handler, MessageHandler))
+
+    edited = Update.de_json(
+        {
+            "update_id": 1,
+            "edited_message": {
+                "message_id": 1,
+                "date": 0,
+                "chat": {"id": 1, "type": "private"},
+                "text": "/new",
+                "entities": [{"type": "bot_command", "offset": 0, "length": 4}],
+            },
+        },
+        app.bot,
+    )
+    fresh = Update.de_json(
+        {
+            "update_id": 2,
+            "message": {
+                "message_id": 1,
+                "date": 0,
+                "chat": {"id": 1, "type": "private"},
+                "text": "hello",
+            },
+        },
+        app.bot,
+    )
+
+    assert command_handler.filters is filters.UpdateType.MESSAGE
+    assert message_handler.filters is not None
+    assert command_handler.filters.check_update(edited) is False
+    assert command_handler.filters.check_update(fresh) is True
+    assert message_handler.filters.check_update(edited) is False
+    assert message_handler.filters.check_update(fresh) is True
 
 
 async def test_on_error_logs_the_error(mocker):

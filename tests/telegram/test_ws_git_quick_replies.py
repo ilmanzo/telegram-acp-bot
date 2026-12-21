@@ -6,6 +6,7 @@ from typing import cast
 
 import pytest
 from telegram import Update
+from telegram.ext import Application
 
 from telegram_acp_bot.acp.echo_service import EchoAgentService
 from telegram_acp_bot.acp.models import AgentReply
@@ -323,6 +324,24 @@ async def test_on_quick_reply_callback_queues_prompt():
     await bridge.on_quick_reply_callback(update, make_context())
 
     assert any("Queued:" in ans for ans in query.answers)
+
+
+async def test_on_quick_reply_callback_sends_answer_to_chat():
+    service = EchoAgentService(SessionRegistry())
+    bridge = TelegramBridge(
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace="."), agent_service=service
+    )
+    update = make_update(with_message=True)
+    ctx = make_context()
+    bridge._app = cast(Application, SimpleNamespace(bot=ctx.bot))
+    await bridge.new_session(update, ctx)
+
+    bridge._quick_reply_tokens["tok123"] = "hello quick"
+    query = DummyCallbackQuery("qr|tok123")
+    await bridge.on_quick_reply_callback(make_cb_update(query), ctx)
+
+    assert len(ctx.bot.sent_messages) == 1
+    assert "hello quick" in cast(str, ctx.bot.sent_messages[0]["text"])
 
 
 async def test_on_quick_reply_callback_expired_and_invalid():
