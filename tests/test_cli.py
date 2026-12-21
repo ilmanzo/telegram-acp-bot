@@ -119,6 +119,26 @@ def test_main_rejects_invalid_allowed_user_ids_env(mocker, monkeypatch):
         main(["--telegram-token", "TOKEN", "--agent-command", "agent"])
 
 
+def test_main_cli_allowed_user_id_overrides_env(mocker, monkeypatch):
+    """CLI allowlist replaces the environment one instead of merging with it."""
+    mocker.patch("telegram_acp_bot.AcpAgentService")
+    mock_run_polling = mocker.patch("telegram_acp_bot.run_polling", return_value=0)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "1,2")
+
+    assert main(["--telegram-token", "TOKEN", "--agent-command", "agent", "--allowed-user-id", "42"]) == 0
+    assert mock_run_polling.call_args is not None
+    config = mock_run_polling.call_args.args[0]
+    assert config.allowed_user_ids == {42}
+
+
+def test_main_rejects_invalid_choice_from_env(monkeypatch):
+    """Invalid enum values from environment variables fail with a parser error."""
+    monkeypatch.setenv("ACP_ACTIVITY_MODE", "loud")
+
+    with pytest.raises(SystemExit):
+        main(["--telegram-token", "TOKEN", "--agent-command", "agent"])
+
+
 def test_main_runs_bot(mocker):
     """Run path delegates to run_polling."""
     mock_run_polling = mocker.patch("telegram_acp_bot.run_polling", return_value=0)

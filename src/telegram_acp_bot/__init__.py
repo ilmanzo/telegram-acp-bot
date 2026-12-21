@@ -381,6 +381,18 @@ def _resolve_numeric_settings(parser: argparse.ArgumentParser, opts: argparse.Na
             parser.error(f"{source}: {exc}")
 
 
+def _validate_choice_settings(parser: argparse.ArgumentParser, opts: argparse.Namespace) -> None:
+    """Validate choice options whose value may come from an environment variable default."""
+    for action in parser._actions:
+        if action.choices is None or isinstance(action, argparse._SubParsersAction):
+            continue
+        value = getattr(opts, action.dest, None)
+        if value not in action.choices:
+            flag = action.option_strings[0] if action.option_strings else action.dest
+            allowed = ", ".join(repr(choice) for choice in action.choices)
+            parser.error(f"argument {flag}: invalid choice: {value!r} (choose from {allowed})")
+
+
 def _resolve_workspace_roots(
     parser: argparse.ArgumentParser,
     opts: argparse.Namespace,
@@ -430,14 +442,13 @@ def _resolve_allowed_users(
         parser.error(f"{ALLOWED_USER_IDS_ENV} must be a comma-separated list of integers")
     env_allowed_usernames = [_normalize_username(item) for item in _parse_csv(os.getenv(ALLOWED_USERNAMES_ENV, ""))]
     cli_allowed_usernames = [_normalize_username(item) for item in opts.allowed_username]
-    allowed_user_ids = [*env_allowed_ids, *opts.allowed_user_id]
-    allowed_usernames = [*env_allowed_usernames, *cli_allowed_usernames]
+    tg = (config_data or {}).get("telegram", {})
+    config_allowed_ids = [int(item) for item in tg.get("allowed_user_ids", [])]
+    config_allowed_usernames = [_normalize_username(u) for u in tg.get("allowed_usernames", [])]
 
-    # Config file: used as a fallback when neither env vars nor CLI provided any allowed users
-    if not allowed_user_ids and not allowed_usernames and config_data:
-        tg = config_data.get("telegram", {})
-        allowed_user_ids = list(tg.get("allowed_user_ids", []))
-        allowed_usernames = [_normalize_username(u) for u in tg.get("allowed_usernames", [])]
+    # Precedence per allowlist kind: CLI flags > environment variables > config file.
+    allowed_user_ids = opts.allowed_user_id or env_allowed_ids or config_allowed_ids
+    allowed_usernames = cli_allowed_usernames or env_allowed_usernames or config_allowed_usernames
 
     if not allowed_user_ids and not allowed_usernames:
         parser.error(
@@ -573,6 +584,8 @@ def main(args: list[str] | None = None) -> int:
     # Sub-command dispatch: each sub-command sets opts.func via set_defaults.
     if hasattr(opts, "func"):
         return opts.func(opts)
+
+    _validate_choice_settings(parser, opts)
 
     log_level = os.getenv("ACP_LOG_LEVEL") or config_data.get("acp", {}).get("log_level", "INFO")
     register_secret(opts.telegram_token)

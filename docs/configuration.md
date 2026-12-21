@@ -81,8 +81,9 @@ TELEGRAM_ALLOWED_USER_IDS
   Comma-separated allowlist of Telegram numeric user IDs.
   Example: `123456,987654`.
   This is the only authorization check, in private chats and in groups alike: it is applied to the user who
-  writes or presses a button, never to the chat. Everyone else is ignored (silently in groups). With no
-  allowlist at all the bot serves everybody, so set one before adding the bot to a group.
+  writes or presses a button, never to the chat. Everyone else is ignored (silently in groups). At least one
+  allowed user ID or username is required: the bot refuses to start with an empty allowlist. CLI flags take
+  precedence over these variables, which take precedence over the config file.
   See {ref}`groups-and-topics`.
 
 TELEGRAM_ALLOWED_USERNAMES
