@@ -376,6 +376,7 @@ class AcpAgentService:
         if live is None:
             return False
 
+        self._cancel_pending_permissions(key)
         await self._send_cancel(live)
         return True
 
@@ -433,6 +434,7 @@ class AcpAgentService:
                     break
             with bind_log_context(key=key, session_id=live.acp_session_id):
                 logger.warning("Prompt timed out after %gs without agent activity; cancelling", timeout)
+            self._cancel_pending_permissions(key)
             if not await self._cancel_and_wait(live, task):
                 await self._discard_hung_session(key, live)
                 raise AgentPromptTimeoutError(timeout, session_stopped=True)
@@ -926,11 +928,14 @@ class AcpAgentService:
                 tool_call_id=pending.tool_call_id,
                 available_actions=self._available_actions(options=pending.options),
             )
-            await self._permission_prompt_handler(request)
-
             try:
+                await self._permission_prompt_handler(request)
                 response = await asyncio.wait_for(future, timeout=300)
             except TimeoutError:
+                response = RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+            except Exception:
+                with bind_log_context(key=key, session_id=session_id):
+                    logger.warning("Failed to deliver permission prompt: request_id=%s", request_id, exc_info=True)
                 response = RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
             finally:
                 self._pending_permissions.pop(request_id, None)

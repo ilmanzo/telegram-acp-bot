@@ -319,7 +319,8 @@ Rules to keep in mind:
 - `/new`, `/resume` and `/stop` run one at a time per chat, in the order they arrive.
   For example, `/stop` sent while a slow `/new` is starting waits for it and then stops the new session.
 - When a session is replaced, its pending permission prompts are cancelled (their buttons stop working)
-  and a prompt still running on it is aborted.
+  and a prompt still running on it is aborted. `/cancel` and a prompt timeout also cancel any pending
+  permission prompt. A permission prompt that cannot be delivered is treated as denied.
 - `/mode` is stored per conversation, so different chats and different topics can use different activity modes.
 
 (logging-and-traceability)=

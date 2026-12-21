@@ -988,6 +988,82 @@ async def test_decide_permission_ask_mode_with_handler(tmp_path: Path):
     assert "deny" in captured[0][1]
 
 
+async def test_decide_permission_handler_failure_cancels_request(tmp_path: Path):
+    process = FakeProcess()
+    connection = FakeConnection(session_id="failing-perm")
+
+    async def fake_spawn(program: str, *args: str, **kwargs):
+        del program, args, kwargs
+        return process
+
+    def fake_connect(client, input_stream, output_stream):
+        del input_stream, output_stream
+        connection.client = client
+        return connection
+
+    service = AcpAgentService(
+        SessionRegistry(),
+        program="agent",
+        args=[],
+        default_permission_mode="ask",
+        spawner=fake_spawn,
+        connector=fake_connect,
+    )
+    await service.new_session(key=ConversationKey(1), workspace=tmp_path)
+
+    async def failing_handler(request):
+        del request
+        raise RuntimeError()
+
+    service.set_permission_request_handler(failing_handler)
+    option = PermissionOption(kind="allow_once", name="Allow once", option_id="opt")
+    tool_call = ToolCall(title="run", tool_call_id="tc-fail")
+    response = await service._decide_permission("failing-perm", [option], tool_call)
+    assert response.outcome.outcome == "cancelled"
+    assert service._pending_permissions == {}
+
+
+async def test_cancel_resolves_pending_permissions(tmp_path: Path):
+    process = FakeProcess()
+    connection = FakeConnection(session_id="cancel-perm")
+
+    async def fake_spawn(program: str, *args: str, **kwargs):
+        del program, args, kwargs
+        return process
+
+    def fake_connect(client, input_stream, output_stream):
+        del input_stream, output_stream
+        connection.client = client
+        return connection
+
+    service = AcpAgentService(
+        SessionRegistry(),
+        program="agent",
+        args=[],
+        default_permission_mode="ask",
+        spawner=fake_spawn,
+        connector=fake_connect,
+    )
+    key = ConversationKey(1)
+    await service.new_session(key=key, workspace=tmp_path)
+    future: asyncio.Future[RequestPermissionResponse] = asyncio.get_running_loop().create_future()
+    service._pending_permissions["req-cancel"] = _PendingPermission(
+        request_id="req-cancel",
+        key=key,
+        acp_session_id="cancel-perm",
+        tool_title="Run",
+        tool_call_id="tc-cancel",
+        options=(PermissionOption(kind="allow_once", name="Allow once", option_id="opt"),),
+        future=future,
+    )
+
+    assert await service.cancel(key=key)
+
+    assert future.done()
+    assert future.result().outcome.outcome == "cancelled"
+    assert service._pending_permissions == {}
+
+
 async def test_respond_permission_request_always_enables_session_approve(tmp_path: Path):
     process = FakeProcess()
     connection = FakeConnection(session_id="always")
