@@ -41,6 +41,23 @@ Use `/new` when you want a different session/workspace than the current one.
 The new agent is started first and replaces the current one only once it is ready.
 If it fails to start, the current session stays active and keeps working.
 
+### Switch workspaces with `/ws`
+
+Configure workspace aliases in the config file:
+
+```json
+{
+  "workspaces": {
+    "job-radar": "/home/user/projects/job-radar",
+    "docs": "/home/user/docs"
+  }
+}
+```
+
+or on the command line with `--workspace-alias job-radar=/home/user/projects/job-radar`.
+Then `/ws` shows a picker of the aliases and `/ws job-radar` starts a new session in that workspace
+(an absolute path inside the workspace roots works directly too).
+
 ## 3. Resume an existing ACP session
 
 List resumable sessions and pick one from buttons:

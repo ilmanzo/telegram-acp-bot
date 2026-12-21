@@ -29,7 +29,7 @@ curl -LsSf https://astral.sh/uv/install.ps1 | powershell
 
 You now have the dependencies installed.
 
-You can run the application with `uv run acp-bot [ARGS...]`.
+You can run the application with `uv run telegram-acp-bot [ARGS...]`.
 
 ## Dependencies
 
@@ -48,9 +48,8 @@ As usual:
 **Before committing:**
 
 
-1. run `uv run pytest` to run the tests (fix any issue)
-1. run `uv run ruff check --fix` to check everything (fix any warning)
-1. run `uv run ruff format` to auto-format the code
+1. run `make test` to run the tests (fix any issue)
+1. run `make qa` to check lint, formatting and types
 1. if you updated the documentation or the project dependencies:
     1. run `make docs` and check that everything looks good
 

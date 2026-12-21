@@ -126,7 +126,7 @@ _SCHEDULE_DELAY_RE = re.compile(r"^(\d+)(s|m|h|d)$", re.IGNORECASE)
 
 
 class TelegramBridge:
-    """Telegram command and message handlers for the MVP bot."""
+    """Telegram command and message handlers."""
 
     def __init__(
         self,

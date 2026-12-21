@@ -539,7 +539,7 @@ async def test_prompt_without_active_session_returns_none():
 
 
 @pytest.mark.parametrize("fail_as", [None, ConnectionError])
-async def test_prompt_wraps_stdio_limit_error(tmp_path: Path, fail_as) -> None:
+async def test_prompt_wraps_stdio_limit_error(tmp_path: Path, fail_as):
     stdout = asyncio.StreamReader(limit=16)
     stdout.feed_data(b"x" * 100 + b"\n")
     stdout.feed_eof()
@@ -566,7 +566,7 @@ async def test_prompt_wraps_stdio_limit_error(tmp_path: Path, fail_as) -> None:
     assert isinstance(excinfo.value.__cause__, fail_as or ValueError)
 
 
-async def test_prompt_keeps_connection_error_when_no_overflow(tmp_path: Path) -> None:
+async def test_prompt_keeps_connection_error_when_no_overflow(tmp_path: Path):
     stdout = asyncio.StreamReader(limit=16)
     stdout.feed_data(b"ok\n")
     stdout.feed_eof()
@@ -591,7 +591,7 @@ async def test_prompt_keeps_connection_error_when_no_overflow(tmp_path: Path) ->
         await service.prompt(key=ConversationKey(1), text="not oversize")
 
 
-async def test_prompt_reraises_unrelated_value_error(tmp_path: Path) -> None:
+async def test_prompt_reraises_unrelated_value_error(tmp_path: Path):
     process = FakeProcess()
     connection = GenericValueErrorConnection(session_id="value-error-session")
 

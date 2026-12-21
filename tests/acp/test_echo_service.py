@@ -9,14 +9,14 @@ from tests.support import EchoAgentService
 pytestmark = pytest.mark.asyncio
 
 
-async def test_prompt_without_session_returns_none() -> None:
+async def test_prompt_without_session_returns_none():
     service = EchoAgentService(SessionRegistry())
 
     reply = await service.prompt(key=ConversationKey(1), text="hello")
     assert reply is None
 
 
-async def test_new_session_and_prompt(tmp_path: Path) -> None:
+async def test_new_session_and_prompt(tmp_path: Path):
     service = EchoAgentService(SessionRegistry())
     workspace = tmp_path / "echo-service-test-workspace"
 
@@ -29,7 +29,7 @@ async def test_new_session_and_prompt(tmp_path: Path) -> None:
     assert session_id.split("-", maxsplit=1)[0] in reply.text
 
 
-async def test_get_workspace(tmp_path: Path) -> None:
+async def test_get_workspace(tmp_path: Path):
     service = EchoAgentService(SessionRegistry())
     workspace = tmp_path / "echo-service-test-workspace-2"
 
@@ -38,7 +38,7 @@ async def test_get_workspace(tmp_path: Path) -> None:
     assert service.get_workspace(key=ConversationKey(1)) == workspace
 
 
-async def test_echo_service_loads_session(tmp_path: Path) -> None:
+async def test_echo_service_loads_session(tmp_path: Path):
     service = EchoAgentService(SessionRegistry())
     workspace = tmp_path / "echo-load"
 
@@ -47,7 +47,7 @@ async def test_echo_service_loads_session(tmp_path: Path) -> None:
     assert service.get_workspace(key=ConversationKey(1)) == workspace
 
 
-async def test_echo_service_list_resumable_sessions(tmp_path: Path) -> None:
+async def test_echo_service_list_resumable_sessions(tmp_path: Path):
     service = EchoAgentService(SessionRegistry())
     workspace = tmp_path / "echo-list"
     await service.new_session(key=ConversationKey(1), workspace=workspace)
@@ -61,20 +61,20 @@ async def test_echo_service_list_resumable_sessions(tmp_path: Path) -> None:
     assert other == ()
 
 
-async def test_echo_service_list_resumable_sessions_without_active_session() -> None:
+async def test_echo_service_list_resumable_sessions_without_active_session():
     service = EchoAgentService(SessionRegistry())
     listed = await service.list_resumable_sessions(key=ConversationKey(999))
     assert listed == ()
 
 
-async def test_permission_policy_updates_without_session() -> None:
+async def test_permission_policy_updates_without_session():
     service = EchoAgentService(SessionRegistry())
     assert await service.set_session_permission_mode(key=ConversationKey(1), mode="approve") is False
     assert await service.set_next_prompt_auto_approve(key=ConversationKey(1), enabled=True) is False
     assert service.get_permission_policy(key=ConversationKey(1)) is None
 
 
-async def test_permission_policy_defaults_and_updates(tmp_path: Path) -> None:
+async def test_permission_policy_defaults_and_updates(tmp_path: Path):
     service = EchoAgentService(SessionRegistry())
     workspace = tmp_path / "echo-policy"
     await service.new_session(key=ConversationKey(1), workspace=workspace)
@@ -92,7 +92,7 @@ async def test_permission_policy_defaults_and_updates(tmp_path: Path) -> None:
     assert updated.next_prompt_auto_approve is True
 
 
-async def test_permission_handler_and_response_are_noop() -> None:
+async def test_permission_handler_and_response_are_noop():
     service = EchoAgentService(SessionRegistry())
 
     async def handler(request):
@@ -102,7 +102,7 @@ async def test_permission_handler_and_response_are_noop() -> None:
     assert await service.respond_permission_request(key=ConversationKey(1), request_id="x", action="deny") is False
 
 
-async def test_new_session_rejects_file_workspace(tmp_path: Path) -> None:
+async def test_new_session_rejects_file_workspace(tmp_path: Path):
     service = EchoAgentService(SessionRegistry())
     invalid = tmp_path / "file.txt"
     invalid.write_text("x")
@@ -111,11 +111,11 @@ async def test_new_session_rejects_file_workspace(tmp_path: Path) -> None:
         await service.new_session(key=ConversationKey(1), workspace=invalid)
 
 
-async def test_normalize_workspace_allows_none() -> None:
+async def test_normalize_workspace_allows_none():
     assert EchoAgentService._normalize_workspace(None) is None
 
 
-async def test_echo_service_clear(tmp_path: Path) -> None:
+async def test_echo_service_clear(tmp_path: Path):
     service = EchoAgentService(SessionRegistry())
     assert await service.clear(key=ConversationKey(1)) is False
 
@@ -125,7 +125,7 @@ async def test_echo_service_clear(tmp_path: Path) -> None:
     assert service.get_workspace(key=ConversationKey(1)) == workspace
 
 
-async def test_echo_service_abort(tmp_path: Path) -> None:
+async def test_echo_service_abort(tmp_path: Path):
     service = EchoAgentService(SessionRegistry())
     assert await service.abort(key=ConversationKey(1)) is False
 

@@ -21,6 +21,10 @@ The bot entrypoint is `telegram-acp-bot`.
   Default: {term}`ACP_RESTART_COMMAND`.
   Optional command used by `/restart` to relaunch the process.
 
+- `--scheduled-tasks-db`
+  Default: {term}`ACP_SCHEDULED_TASKS_DB`.
+  SQLite database path used for deferred scheduled follow-ups.
+
 - `--allowed-user-id`
   Repeatable allowlist of Telegram user IDs.
   At least one allowlist entry is required across IDs/usernames.
@@ -33,6 +37,14 @@ The bot entrypoint is `telegram-acp-bot`.
 - `--workspace`
   Default workspace used by `/new` when no workspace path is provided.
   It must be inside the workspace roots.
+
+- `--schedule-language`
+  Default: {term}`ACP_SCHEDULE_LANGUAGES` (`en,es`).
+  Repeatable language code accepted by natural-language `/schedule` parsing.
+
+- `--workspace-alias`
+  Repeatable `ALIAS=PATH` workspace alias for `/ws`, e.g. `--workspace-alias job-radar=/srv/job-radar`.
+  Overrides an alias with the same name from the `workspaces` config key.
 
 - `--workspace-roots`
   Default: {term}`ACP_WORKSPACE_ROOTS`, otherwise the default workspace alone.
@@ -63,6 +75,10 @@ The bot entrypoint is `telegram-acp-bot`.
 - `--max-scheduled-tasks-per-chat`
   Default: {term}`ACP_MAX_SCHEDULED_TASKS_PER_CHAT`.
   Maximum number of pending or running scheduled tasks per chat. Must be a positive integer. See {ref}`scheduling-limits`.
+
+- `--log-format`
+  Default: {term}`ACP_LOG_FORMAT`.
+  Allowed values: `text`, `json`.
 
 - `-m`, `--activity-mode`
   Default: {term}`ACP_ACTIVITY_MODE`.

@@ -53,9 +53,15 @@ The file must be a JSON object. All keys are optional. Missing keys fall back to
     "scheduled_tasks_db": "/home/alice/.local/state/telegram-acp-bot/scheduled-tasks.sqlite3",
     "workspace": "/home/alice/projects",
     "workspace_roots": ["/home/alice/projects", "/srv/shared"]
+  },
+  "workspaces": {
+    "job-radar": "/home/alice/projects/job-radar",
+    "docs": "/srv/shared/docs"
   }
 }
 ```
+
+`workspaces` maps short aliases to workspace paths for the `/ws` command (also accepted under `acp.workspaces`). Without an argument, `/ws` shows a picker of the configured aliases; `/ws <alias>` starts a session in that workspace. The CLI flag `--workspace-alias ALIAS=PATH` adds or overrides an alias. Every target must still be inside the workspace roots.
 
 ### Validation
 
@@ -194,6 +200,10 @@ Key flags that map to config file or environment variable equivalents:
 | `--allowed-user-id` | `TELEGRAM_ALLOWED_USER_IDS` | `telegram.allowed_user_ids` |
 | `--allowed-username` | `TELEGRAM_ALLOWED_USERNAMES` | `telegram.allowed_usernames` |
 | `--schedule-language` | `ACP_SCHEDULE_LANGUAGES` | `telegram.schedule_languages` |
+| `--workspace` | — | `acp.workspace` |
+| `--workspace-roots` | `ACP_WORKSPACE_ROOTS` | `acp.workspace_roots` |
+| `--workspace-alias` | — | `workspaces` |
+| `--scheduled-tasks-db` | `ACP_SCHEDULED_TASKS_DB` | `acp.scheduled_tasks_db` |
 | `--agent-command` | `ACP_AGENT_COMMAND` | `acp.agent_command` |
 | `--restart-command` | `ACP_RESTART_COMMAND` | `acp.restart_command` |
 | `--permission-mode` | `ACP_PERMISSION_MODE` | `acp.permission_mode` |
@@ -202,11 +212,9 @@ Key flags that map to config file or environment variable equivalents:
 | `--acp-connect-timeout` | `ACP_CONNECT_TIMEOUT` | `acp.connect_timeout` |
 | `--acp-prompt-timeout` | `ACP_PROMPT_TIMEOUT` | `acp.prompt_timeout` |
 | `--log-format` | `ACP_LOG_FORMAT` | `acp.log_format` |
-| `--activity-mode` / `-m` | `ACP_ACTIVITY_MODE` | `acp.activity_mode` |
-| `--scheduled-tasks-db` | `ACP_SCHEDULED_TASKS_DB` | `acp.scheduled_tasks_db` |
+| — | `ACP_LOG_LEVEL` | `acp.log_level` |
 | `--max-scheduled-tasks-per-chat` | `ACP_MAX_SCHEDULED_TASKS_PER_CHAT` | `acp.max_scheduled_tasks_per_chat` |
-| `--workspace` | — | `acp.workspace` |
-| `--workspace-roots` | `ACP_WORKSPACE_ROOTS` | `acp.workspace_roots` |
+| `--activity-mode` / `-m` | `ACP_ACTIVITY_MODE` | `acp.activity_mode` |
 
 (workspace-roots)=
 ## Workspace roots

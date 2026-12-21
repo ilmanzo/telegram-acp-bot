@@ -1,4 +1,4 @@
-"""Entry-point module, in case you use `python -m pp3`."""
+"""Entry-point module, in case you use `python -m telegram_acp_bot`."""
 
 import sys
 

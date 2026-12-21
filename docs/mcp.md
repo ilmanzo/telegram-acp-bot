@@ -25,7 +25,7 @@ ACP remains responsible for the conversational session with the agent. MCP is th
 
 ## What The Tools Enable
 
-The built-in server currently exposes four tools.
+The built-in server currently exposes five tools.
 
 `telegram_channel_info` is a lightweight capability probe. It lets the agent confirm what this Telegram channel integration can currently do.
 
@@ -34,6 +34,8 @@ The built-in server currently exposes four tools.
 `telegram_set_message_reaction` lets the agent add a standard Telegram emoji reaction to a message in the current chat. This is the tool behind lightweight moments such as “acknowledge that briefly” or “react instead of sending a noisy one-line reply”.
 
 `schedule_task` lets the agent schedule a one-shot deferred follow-up. This is the tool behind flows like “check for review in 2 minutes” or “remind me tomorrow at 9 PM”.
+
+`telegram_send_quick_replies` attaches inline follow-up buttons to the agent's next reply. Clicking a button sends its associated prompt as the user's next message. This is the tool behind flows like “offer me the next steps as buttons”.
 
 Here is a concrete example of the second case. A user may say:
 
@@ -108,6 +110,20 @@ telegram_set_message_reaction(
 When `message_id` is omitted, the server tries to infer the active Telegram prompt message for the current turn. That makes the tool natural to use during a normal conversational reply. If there is no active prompt message to infer, the tool returns an explicit error instead of guessing.
 
 The first version intentionally supports only standard Telegram reaction emoji. Custom emoji and stickers are a separate design space, and they are tracked independently from this lightweight reaction flow.
+
+(mcp-feature-quick-replies)=
+## Offer Follow-up Buttons
+
+`telegram_send_quick_replies` stores quick-reply buttons for the current ACP session and renders them beneath the next assistant reply. Buttons can be plain strings or objects with separate `text` and `prompt` fields; clicking one submits its `prompt` as the user's next message. A typical call looks like:
+
+```text
+telegram_send_quick_replies(
+  buttons=[
+    {"text": "Next 10", "prompt": "Show the next 10 results"},
+    "Simpler alternative"
+  ]
+)
+```
 
 (mcp-feature-scheduling)=
 ## Schedule Tasks
@@ -259,4 +275,4 @@ Error: `MCP server 'broken' 'args' must be a list of strings`
 
 ## Current Limits
 
-The MCP layer is intentionally small. It does not implement follow-up suggestion buttons yet, and multi-session ambiguity can still require an explicit `session_id`. That is a tradeoff in favor of predictable routing and debuggable behavior.
+The MCP layer is intentionally small. Multi-session ambiguity can still require an explicit `session_id`. That is a tradeoff in favor of predictable routing and debuggable behavior.
