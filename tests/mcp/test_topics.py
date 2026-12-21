@@ -10,18 +10,20 @@ from typing import cast
 
 import pytest
 
+from telegram_acp_bot.mcp.context import RequestContext, resolve_request_context
 from telegram_acp_bot.mcp.state import (
     load_session_chat_map,
     load_session_thread_map,
     save_last_session_id,
     save_prompt_message_id,
 )
+from telegram_acp_bot.mcp.tools.attachments import telegram_send_attachment
+from telegram_acp_bot.mcp.tools.scheduling import schedule_task
 from telegram_acp_bot.scheduled_tasks import ScheduledTaskStore
 from tests.mcp.support import (
     ACP_SCHEDULED_TASKS_DB_ENV,
     STATE_FILE_ENV,
     TOKEN_ENV,
-    mcp_channel,
     save_session_chat_map,
 )
 
@@ -73,13 +75,13 @@ def test_request_context_includes_the_topic(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setenv(TOKEN_ENV, "TOKEN")
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
 
-    topic = mcp_channel._resolve_request_context(session_id="s1")
-    general = mcp_channel._resolve_request_context(session_id="s2")
+    topic = resolve_request_context(session_id="s1")
+    general = resolve_request_context(session_id="s2")
 
-    assert topic == mcp_channel._RequestContext(
+    assert topic == RequestContext(
         token="TOKEN", chat_id=CHAT_ID, session_id="s1", prompt_message_id=None, thread_id=THREAD_ID
     )
-    assert isinstance(general, mcp_channel._RequestContext)
+    assert isinstance(general, RequestContext)
     assert general.thread_id is None
 
 
@@ -96,8 +98,8 @@ async def test_send_attachment_goes_to_the_topic(
     mocker.patch("telegram_acp_bot.mcp.tools.attachments.Bot", return_value=bot)
     payload = base64.b64encode(b"x").decode("ascii")
 
-    await mcp_channel.telegram_send_attachment(data_base64=payload, name="a.bin")
-    await mcp_channel.telegram_send_attachment(data_base64=payload, name="a.png", mime_type="image/png")
+    await telegram_send_attachment(data_base64=payload, name="a.bin")
+    await telegram_send_attachment(data_base64=payload, name="a.png", mime_type="image/png")
 
     document = bot.send_document.await_args.kwargs
     photo = bot.send_photo.await_args.kwargs
@@ -115,7 +117,7 @@ async def test_schedule_task_from_a_topic_is_stored_with_its_topic(tmp_path: Pat
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         run_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(), mode="notify", notify_text="ping"
     )
 

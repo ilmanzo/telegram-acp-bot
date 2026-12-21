@@ -11,7 +11,6 @@ from telegram_acp_bot.core.conversation import ConversationKey
 class ChatSession:
     """State for one conversation (a chat or a forum topic) bound to one active agent session."""
 
-    key: ConversationKey
     session_id: str
     workspace: Path
 
@@ -24,7 +23,6 @@ class SessionRegistry:
 
     def create_or_replace(self, *, key: ConversationKey, workspace: Path, session_id: str | None = None) -> ChatSession:
         session = ChatSession(
-            key=key,
             session_id=session_id or str(uuid4()),
             workspace=workspace,
         )

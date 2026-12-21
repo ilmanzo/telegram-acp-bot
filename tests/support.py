@@ -20,7 +20,7 @@ from telegram_acp_bot.core.session_registry import SessionRegistry
 
 
 class EchoAgentService:
-    """Minimal async service used as ACP placeholder for the first MVP."""
+    """In-memory fake agent service used by tests."""
 
     def __init__(self, registry: SessionRegistry) -> None:
         self._registry = registry
@@ -87,10 +87,6 @@ class EchoAgentService:
             return None
         return session.session_id, session.workspace
 
-    def supports_session_loading(self, *, key: ConversationKey) -> bool | None:
-        del key
-        return True
-
     async def abort(self, *, key: ConversationKey) -> bool:
         return await self.cancel(key=key)
 
@@ -107,9 +103,6 @@ class EchoAgentService:
 
     async def clear(self, *, key: ConversationKey) -> bool:
         return self._registry.get(key) is not None
-
-    async def reset(self, *, key: ConversationKey) -> bool:
-        return await self.clear(key=key)
 
     def get_session_status(self, *, key: ConversationKey) -> SessionStatus | None:
         session = self._registry.get(key)

@@ -350,12 +350,6 @@ class AcpAgentService:
             return None
         return session.session_id, session.workspace
 
-    def supports_session_loading(self, *, key: ConversationKey) -> bool | None:
-        live = self._live_by_key.get(key)
-        if live is None:
-            return None
-        return live.supports_load_session
-
     async def abort(self, *, key: ConversationKey, sig: signal.Signals = signal.SIGINT) -> bool:
         live = self._live_by_key.get(key)
         if live is None:
@@ -492,9 +486,6 @@ class AcpAgentService:
             logger.info("ACP context cleared for key=%s session_id=%s", key, session.session_id)
         return True
 
-    async def reset(self, *, key: ConversationKey) -> bool:
-        return await self.clear(key=key)
-
     def get_session_status(self, *, key: ConversationKey) -> SessionStatus | None:
         """Return a runtime snapshot of the conversation's live session, or `None` without one."""
         live = self._live_by_key.get(key)
@@ -612,7 +603,6 @@ class AcpAgentService:
             connection=connection,
             client=client,
             output_reader=output_reader,
-            supports_load_session=self._supports_load_session(capabilities),
             supports_session_list=self._supports_session_list(capabilities),
             permission_mode=self._default_permission_mode,
         )
@@ -1059,12 +1049,6 @@ class AcpAgentService:
             return
         async with self._channel_state_lock:
             await asyncio.to_thread(self._remove_channel_session_mapping, session_id=session_id)
-
-    async def _set_last_channel_session(self, *, session_id: str) -> None:
-        if self._channel_state_file is None:
-            return
-        async with self._channel_state_lock:
-            await asyncio.to_thread(save_last_session_id, self._channel_state_file, session_id)
 
     async def set_prompt_message_context(self, *, session_id: str, message_id: int | None) -> None:
         """Persist the active Telegram prompt message id for the current turn."""

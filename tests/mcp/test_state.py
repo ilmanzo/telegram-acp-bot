@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from telegram_acp_bot.mcp.state import load_session_chat_map
 from tests.mcp.support import (
     STATE_FILE_PRIVATE_MODE,
     channel_state_module,
     load_last_session_id,
     load_prompt_message_id,
-    mcp_channel,
     save_last_session_id,
     save_prompt_message_id,
     save_session_chat_map,
@@ -26,14 +26,14 @@ def test_load_session_chat_map_handles_invalid_json(tmp_path: Path):
     state_file = tmp_path / "state.json"
     state_file.write_text("{invalid", encoding="utf-8")
 
-    assert mcp_channel.load_session_chat_map(state_file) == {}
+    assert load_session_chat_map(state_file) == {}
 
 
 def test_load_session_chat_map_handles_non_dict_sessions(tmp_path: Path):
     state_file = tmp_path / "state.json"
     state_file.write_text('{"sessions": []}', encoding="utf-8")
 
-    assert mcp_channel.load_session_chat_map(state_file) == {}
+    assert load_session_chat_map(state_file) == {}
 
 
 def test_load_last_session_id_handles_invalid_json(tmp_path: Path):

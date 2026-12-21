@@ -120,10 +120,6 @@ class WindowAwareBlockingService:
         del key
         return self._workspace
 
-    def supports_session_loading(self, *, key: ConversationKey) -> bool | None:
-        del key
-        return None
-
     async def wait_for_prompt_count(self, count: int) -> None:
         async with self._prompt_progress:
             await self._prompt_progress.wait_for(lambda: len(self.prompts) >= count)
@@ -1071,7 +1067,7 @@ class FlakyService(BlockingService):
 async def test_unexpected_prompt_error_stops_compact_animation_and_runs_queued_prompt():
     service = FlakyService()
     bridge = TelegramBridge(
-        config=make_config(token="TOKEN", allowed_user_ids=[], workspace=".", compact_activity=True),
+        config=make_config(token="TOKEN", allowed_user_ids=[], workspace=".", activity_mode="compact"),
         agent_service=cast(AgentService, service),
     )
     bot = DummyBot()

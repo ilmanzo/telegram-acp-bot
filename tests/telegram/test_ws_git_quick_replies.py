@@ -8,12 +8,12 @@ import pytest
 from telegram import Update
 from telegram.ext import Application
 
-from telegram_acp_bot.acp.echo_service import EchoAgentService
 from telegram_acp_bot.acp.models import AgentReply
 from telegram_acp_bot.core.session_registry import SessionRegistry
 from telegram_acp_bot.mcp.state import save_quick_replies
 from telegram_acp_bot.telegram.bridge import TelegramBridge
 from telegram_acp_bot.telegram.config import make_config
+from tests.support import EchoAgentService
 from tests.telegram.support import (
     TEST_CHAT_ID,
     TEST_KEY,

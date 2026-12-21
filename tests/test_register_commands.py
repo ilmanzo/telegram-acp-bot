@@ -20,7 +20,7 @@ from telegram_acp_bot.register_commands import (
     get_register_commands_parser,
     register_commands_main,
 )
-from telegram_acp_bot.telegram.bot import BOT_COMMANDS
+from telegram_acp_bot.telegram.constants import BOT_COMMANDS
 
 
 @pytest.fixture(autouse=True)

@@ -9,19 +9,24 @@ from typing import cast
 
 import pytest
 
+from telegram_acp_bot.mcp.tools.scheduling import (
+    MAX_SCHEDULE_HORIZON,
+    resolve_run_at,
+    schedule_task,
+)
 from telegram_acp_bot.scheduled_tasks import (
     ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV,
     DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT,
     MAX_TASK_TEXT_LENGTH,
 )
 from telegram_acp_bot.scheduled_tasks.models import RUN_AT_PAST_TOLERANCE
+from telegram_acp_bot.scheduled_tasks.store import parse_utc_timestamp
 from tests.mcp.support import (
     ACP_SCHEDULED_TASKS_DB_ENV,
     STATE_FILE_ENV,
     TEST_SCHEDULED_CHAT_ID,
     TOKEN_ENV,
     ScheduledTaskStore,
-    mcp_channel,
     save_session_chat_map,
 )
 
@@ -52,7 +57,7 @@ async def test_schedule_task_persists_unanchored_task(tmp_path: Path, monkeypatc
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         run_at=future_run_at(),
         mode="notify",
         notify_text="Review the PR now",
@@ -80,7 +85,7 @@ async def test_schedule_task_rejects_invalid_timestamp(tmp_path: Path, monkeypat
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         run_at="2026-03-30T21:00:00",
         mode="notify",
         notify_text="Review the PR now",
@@ -99,7 +104,7 @@ async def test_schedule_task_rejects_invalid_mode(tmp_path: Path, monkeypatch: p
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         run_at=future_run_at(),
         mode="later",
         notify_text="Review the PR now",
@@ -121,7 +126,7 @@ async def test_schedule_task_requires_notify_text_for_notify_mode(
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         run_at=future_run_at(),
         mode="notify",
     )
@@ -142,7 +147,7 @@ async def test_schedule_task_requires_prompt_text_for_prompt_agent_mode(
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         run_at=future_run_at(),
         mode="prompt_agent",
     )
@@ -160,17 +165,17 @@ async def test_schedule_task_accepts_relative_delay_inputs(tmp_path: Path, monke
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    before = mcp_channel.datetime.now(mcp_channel.UTC)
-    result = await mcp_channel.schedule_task(
+    before = datetime.now(UTC)
+    result = await schedule_task(
         mode="notify",
         notify_text="Review the PR now",
         delay_minutes=10,
     )
-    after = mcp_channel.datetime.now(mcp_channel.UTC)
-    scheduled = mcp_channel.parse_utc_timestamp(str(result["run_at"]))
+    after = datetime.now(UTC)
+    scheduled = parse_utc_timestamp(str(result["run_at"]))
 
     assert result["ok"] is True
-    assert before <= scheduled - mcp_channel.timedelta(minutes=10) <= after
+    assert before <= scheduled - timedelta(minutes=10) <= after
 
 
 @pytest.mark.asyncio
@@ -185,7 +190,7 @@ async def test_schedule_task_rejects_mixed_absolute_and_relative_inputs(
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         run_at=future_run_at(),
         mode="notify",
         notify_text="Review the PR now",
@@ -208,7 +213,7 @@ async def test_schedule_task_requires_absolute_or_relative_time_input(
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         mode="notify",
         notify_text="Review the PR now",
     )
@@ -229,7 +234,7 @@ async def test_schedule_task_rejects_negative_delay_inputs(
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(scheduled_db))
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         mode="notify",
         notify_text="Review the PR now",
         delay_seconds=-1,
@@ -250,7 +255,7 @@ async def test_schedule_task_reports_missing_scheduled_db_env(
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.delenv(ACP_SCHEDULED_TASKS_DB_ENV, raising=False)
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         run_at=future_run_at(),
         mode="notify",
         notify_text="Review the PR now",
@@ -265,7 +270,7 @@ async def test_schedule_task_reports_context_resolution_error(monkeypatch: pytes
     monkeypatch.delenv(TOKEN_ENV, raising=False)
     monkeypatch.delenv(STATE_FILE_ENV, raising=False)
 
-    result = await mcp_channel.schedule_task(
+    result = await schedule_task(
         run_at=future_run_at(),
         mode="notify",
         notify_text="Review the PR now",
@@ -275,12 +280,12 @@ async def test_schedule_task_reports_context_resolution_error(monkeypatch: pytes
     assert result["error"] == f"missing {TOKEN_ENV}"
 
 
-MAX_DELAY_SECONDS = int(mcp_channel.MAX_SCHEDULE_HORIZON.total_seconds())
+MAX_DELAY_SECONDS = int(MAX_SCHEDULE_HORIZON.total_seconds())
 
 
 def _resolve(**overrides: str | int | None):
     inputs = {"run_at": None, "delay_seconds": None, "delay_minutes": None, "delay_hours": None} | overrides
-    return mcp_channel.resolve_run_at(**inputs)  # ty: ignore[invalid-argument-type]
+    return resolve_run_at(**inputs)  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize(
@@ -302,9 +307,9 @@ def test_resolve_run_at_rejects_delay_beyond_horizon(kwargs: dict[str, int]):
 
 
 def test_resolve_run_at_accepts_delay_at_horizon():
-    before = mcp_channel.datetime.now(mcp_channel.UTC)
+    before = datetime.now(UTC)
     result = _resolve(delay_seconds=MAX_DELAY_SECONDS)
-    assert result - before <= mcp_channel.MAX_SCHEDULE_HORIZON + mcp_channel.timedelta(seconds=5)
+    assert result - before <= MAX_SCHEDULE_HORIZON + timedelta(seconds=5)
 
 
 @pytest.mark.parametrize(
@@ -321,7 +326,7 @@ def test_resolve_run_at_rejects_run_at_outside_horizon_or_range(run_at: str):
 
 
 def test_resolve_run_at_accepts_run_at_within_horizon():
-    target = mcp_channel.datetime.now(mcp_channel.UTC) + mcp_channel.timedelta(days=30)
+    target = datetime.now(UTC) + timedelta(days=30)
     assert _resolve(run_at=target.isoformat()) == target
 
 
@@ -338,7 +343,7 @@ async def test_schedule_task_returns_error_for_out_of_range_time(
     monkeypatch.setenv(STATE_FILE_ENV, str(state_file))
     monkeypatch.setenv(ACP_SCHEDULED_TASKS_DB_ENV, str(tmp_path / "scheduled.sqlite3"))
 
-    result = await mcp_channel.schedule_task(mode="notify", notify_text="x", **kwargs)  # ty: ignore[invalid-argument-type]
+    result = await schedule_task(mode="notify", notify_text="x", **kwargs)  # ty: ignore[invalid-argument-type]
 
     assert result["ok"] is False
     assert isinstance(result["error"], str)
@@ -349,7 +354,7 @@ async def test_schedule_task_returns_error_for_out_of_range_time(
 async def test_schedule_task_rejects_run_at_in_the_past():
     past = (datetime.now(UTC) - RUN_AT_PAST_TOLERANCE - timedelta(minutes=1)).isoformat()
 
-    result = await mcp_channel.schedule_task(mode="notify", notify_text="x", run_at=past)
+    result = await schedule_task(mode="notify", notify_text="x", run_at=past)
 
     assert result["ok"] is False
     assert "in the past" in cast(str, result["error"])
@@ -359,7 +364,7 @@ async def test_schedule_task_rejects_run_at_in_the_past():
 async def test_schedule_task_accepts_run_at_within_past_tolerance(scheduling_env: Path):
     just_now = (datetime.now(UTC) - RUN_AT_PAST_TOLERANCE / 2).isoformat()
 
-    result = await mcp_channel.schedule_task(mode="notify", notify_text="x", run_at=just_now)
+    result = await schedule_task(mode="notify", notify_text="x", run_at=just_now)
 
     assert result["ok"] is True
     assert ScheduledTaskStore(scheduling_env).get_task(cast(str, result["task_id"])) is not None
@@ -370,7 +375,7 @@ async def test_schedule_task_accepts_run_at_within_past_tolerance(scheduling_env
 async def test_schedule_task_accepts_zero_delay_as_run_now(scheduling_env: Path, delay: dict[str, int]):
     before = datetime.now(UTC)
 
-    result = await mcp_channel.schedule_task(mode="notify", notify_text="x", **delay)  # ty: ignore[invalid-argument-type]
+    result = await schedule_task(mode="notify", notify_text="x", **delay)  # ty: ignore[invalid-argument-type]
 
     assert result["ok"] is True
     task = ScheduledTaskStore(scheduling_env).get_task(cast(str, result["task_id"]))
@@ -383,9 +388,9 @@ async def test_schedule_task_enforces_default_per_chat_cap(scheduling_env: Path)
     store = ScheduledTaskStore(scheduling_env)
     store.initialize()
     for _ in range(DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT):
-        assert (await mcp_channel.schedule_task(mode="notify", notify_text="x", delay_hours=1))["ok"] is True
+        assert (await schedule_task(mode="notify", notify_text="x", delay_hours=1))["ok"] is True
 
-    result = await mcp_channel.schedule_task(mode="notify", notify_text="x", delay_hours=1)
+    result = await schedule_task(mode="notify", notify_text="x", delay_hours=1)
 
     assert result["ok"] is False
     assert f"limit {DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT}" in cast(str, result["error"])
@@ -399,9 +404,9 @@ async def test_schedule_task_cap_follows_env_limit(scheduling_env: Path, monkeyp
     del scheduling_env
     monkeypatch.setenv(ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, "2")
     for _ in range(2):
-        assert (await mcp_channel.schedule_task(mode="notify", notify_text="x", delay_hours=1))["ok"] is True
+        assert (await schedule_task(mode="notify", notify_text="x", delay_hours=1))["ok"] is True
 
-    result = await mcp_channel.schedule_task(mode="notify", notify_text="x", delay_hours=1)
+    result = await schedule_task(mode="notify", notify_text="x", delay_hours=1)
 
     assert result["ok"] is False
     assert "limit 2" in cast(str, result["error"])
@@ -415,7 +420,7 @@ async def test_schedule_task_reports_invalid_limit_env(
     del scheduling_env
     monkeypatch.setenv(ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV, value)
 
-    result = await mcp_channel.schedule_task(mode="notify", notify_text="x", delay_hours=1)
+    result = await schedule_task(mode="notify", notify_text="x", delay_hours=1)
 
     assert result["ok"] is False
     assert ACP_MAX_SCHEDULED_TASKS_PER_CHAT_ENV in cast(str, result["error"])
@@ -426,7 +431,7 @@ async def test_schedule_task_reports_invalid_limit_env(
 async def test_schedule_task_rejects_overlong_text(scheduling_env: Path, mode: str, field: str):
     del scheduling_env
 
-    result = await mcp_channel.schedule_task(mode=mode, delay_hours=1, **{field: "x" * (MAX_TASK_TEXT_LENGTH + 1)})  # ty: ignore[invalid-argument-type]
+    result = await schedule_task(mode=mode, delay_hours=1, **{field: "x" * (MAX_TASK_TEXT_LENGTH + 1)})  # ty: ignore[invalid-argument-type]
 
     assert result["ok"] is False
     assert str(MAX_TASK_TEXT_LENGTH) in cast(str, result["error"])
@@ -449,7 +454,7 @@ def _mark_running_prompt_task(db_path: Path) -> None:
 async def test_schedule_task_rejects_prompt_agent_while_a_scheduled_prompt_runs(scheduling_env: Path):
     _mark_running_prompt_task(scheduling_env)
 
-    result = await mcp_channel.schedule_task(mode="prompt_agent", prompt_text="again", delay_hours=1)
+    result = await schedule_task(mode="prompt_agent", prompt_text="again", delay_hours=1)
 
     assert result["ok"] is False
     assert "scheduled prompt is running" in cast(str, result["error"])
@@ -460,7 +465,7 @@ async def test_schedule_task_rejects_prompt_agent_while_a_scheduled_prompt_runs(
 async def test_schedule_task_allows_notify_while_a_scheduled_prompt_runs(scheduling_env: Path):
     _mark_running_prompt_task(scheduling_env)
 
-    result = await mcp_channel.schedule_task(mode="notify", notify_text="done", delay_hours=1)
+    result = await schedule_task(mode="notify", notify_text="done", delay_hours=1)
 
     assert result["ok"] is True
 
@@ -469,6 +474,6 @@ async def test_schedule_task_allows_notify_while_a_scheduled_prompt_runs(schedul
 async def test_schedule_task_allows_prompt_agent_when_no_scheduled_prompt_runs(scheduling_env: Path):
     del scheduling_env
 
-    result = await mcp_channel.schedule_task(mode="prompt_agent", prompt_text="later", delay_hours=1)
+    result = await schedule_task(mode="prompt_agent", prompt_text="later", delay_hours=1)
 
     assert result["ok"] is True

@@ -186,7 +186,6 @@ async def test_handshake_failure_does_not_leak_crashed_agent(tmp_path: Path, pro
         await service.new_session(key=ConversationKey(1), workspace=tmp_path)
 
     assert spawned[0].returncode == CRASH_EXIT_CODE
-    assert service.supports_session_loading(key=ConversationKey(1)) is None
 
 
 async def test_load_session_error_does_not_leak_agent(tmp_path: Path, process_groups):

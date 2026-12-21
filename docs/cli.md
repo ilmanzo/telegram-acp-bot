@@ -153,6 +153,6 @@ telegram-acp-bot register-commands --telegram-token "$TELEGRAM_BOT_TOKEN" --dele
 ### Notes
 
 - Command definitions are sourced from the codebase constant
-  `telegram_acp_bot.telegram.bot.BOT_COMMANDS`.  Running `register-commands` is idempotent —
+  `telegram_acp_bot.telegram.constants.BOT_COMMANDS`.  Running `register-commands` is idempotent —
   it is safe to call multiple times.
 - Exit code `0` on success; `1` on Telegram API error.

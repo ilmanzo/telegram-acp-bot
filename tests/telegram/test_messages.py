@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 from telegram import Update
+from telegramify_markdown import MessageEntity as MarkdownMessageEntity
 from telegram.error import NetworkError, TimedOut
 from telegram.ext import CommandHandler, MessageHandler, filters
 
@@ -2068,7 +2069,7 @@ async def test_reply_agent_uses_entities_split_flow(monkeypatch: pytest.MonkeyPa
     update = make_update()
     assert update.message is not None
 
-    entity = bot_module.MarkdownMessageEntity(type="bold", offset=0, length=5)
+    entity = MarkdownMessageEntity(type="bold", offset=0, length=5)
     monkeypatch.setattr(sender_module, "convert", lambda text: (text, [entity]))
     monkeypatch.setattr(
         sender_module,
@@ -2135,7 +2136,7 @@ async def test_send_markdown_to_chat_falls_back_to_plain_when_entity_send_fails(
     failing_bot = FailingMarkdownBot()
     bridge._app = cast(Application, SimpleNamespace(bot=failing_bot))
 
-    await Sender.send_markdown_to_chat(bot=cast(bot_module.Bot, failing_bot), key=TEST_KEY, text="*bold*")
+    await Sender.send_markdown_to_chat(bot=cast(Bot, failing_bot), key=TEST_KEY, text="*bold*")
 
     assert len(failing_bot.sent_messages) == 1
     payload = failing_bot.sent_messages[0]
@@ -2147,7 +2148,7 @@ async def test_send_markdown_to_chat_without_entities_omits_entities_kwarg():
     dummy_bot = DummyBot()
 
     await Sender.send_markdown_to_chat(
-        bot=cast(bot_module.Bot, dummy_bot),
+        bot=cast(Bot, dummy_bot),
         key=TEST_KEY,
         text="plain text",
     )
@@ -2167,7 +2168,7 @@ async def test_send_markdown_to_chat_falls_back_to_plain_when_convert_fails(monk
     monkeypatch.setattr(sender_module, "convert", boom)
 
     await Sender.send_markdown_to_chat(
-        bot=cast(bot_module.Bot, dummy_bot),
+        bot=cast(Bot, dummy_bot),
         key=TEST_KEY,
         text="*bold*",
         reply_markup=InlineKeyboardMarkup([]),

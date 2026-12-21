@@ -20,10 +20,6 @@ class BotConfig:
     schedule_languages: tuple[str, ...] = ("en", "es")
     workspaces: dict[str, Path] = field(default_factory=dict)
 
-    @property
-    def compact_activity(self) -> bool:
-        return self.activity_mode == "compact"
-
 
 def make_config(  # noqa: PLR0913
     *,
@@ -32,7 +28,6 @@ def make_config(  # noqa: PLR0913
     workspace: str,
     allowed_usernames: list[str] | None = None,
     activity_mode: ActivityMode = "normal",
-    compact_activity: bool | None = None,
     schedule_languages: list[str] | None = None,
     workspaces: dict[str, str | Path] | None = None,
 ) -> BotConfig:
@@ -42,8 +37,6 @@ def make_config(  # noqa: PLR0913
     normalized_schedule_languages = tuple(
         language.strip().lower() for language in (schedule_languages or ["en", "es"]) if language.strip()
     ) or ("en", "es")
-    if compact_activity is not None:
-        activity_mode = "compact" if compact_activity else "normal"
     normalized_workspaces = {
         alias.strip(): Path(p).expanduser() for alias, p in (workspaces or {}).items() if alias.strip()
     }

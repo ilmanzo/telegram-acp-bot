@@ -829,8 +829,6 @@ class TelegramBridge:
                     delta = timedelta(hours=value)
                 case "d":
                     delta = timedelta(days=value)
-                case _:  # pragma: no cover
-                    return None
             return utc_now() + delta
         except OverflowError:
             return None

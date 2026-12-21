@@ -12,7 +12,6 @@ from telegram import Bot, CallbackQuery, InlineKeyboardMarkup, MessageEntity, Up
 from telegram.error import TelegramError
 from telegram.ext import AIORateLimiter, Application
 
-from telegram_acp_bot.acp.echo_service import EchoAgentService
 from telegram_acp_bot.acp.models import (
     ActivityMode,
     AgentActivityBlock,
@@ -28,10 +27,13 @@ from telegram_acp_bot.core.session_registry import SessionRegistry
 from telegram_acp_bot.logging_context import LOG_TEXT_PREVIEW_MAX_CHARS, log_text_preview
 from telegram_acp_bot.telegram import activity as activity_module
 from telegram_acp_bot.telegram import app as app_module
-from telegram_acp_bot.telegram import bot as bot_module
 from telegram_acp_bot.telegram import bridge as bridge_module
 from telegram_acp_bot.telegram import sender as sender_module
-from telegram_acp_bot.telegram.bot import (
+from telegram_acp_bot.telegram.activity import _CompactActivityModeHandler
+from telegram_acp_bot.telegram.app import build_application, run_polling
+from telegram_acp_bot.telegram.bridge import TelegramBridge
+from telegram_acp_bot.telegram.config import make_config
+from telegram_acp_bot.telegram.constants import (
     BUSY_CALLBACK_PREFIX,
     BUSY_NOT_QUEUED_TEXT,
     BUSY_REPLACED_TEXT,
@@ -39,18 +41,16 @@ from telegram_acp_bot.telegram.bot import (
     BUSY_STILL_QUEUED_TEXT,
     RESTART_EXIT_CODE,
     RESUME_KEYBOARD_MAX_ROWS,
+)
+from telegram_acp_bot.telegram.models import (
     AgentService,
     ChatRequiredError,
-    TelegramBridge,
-    _CompactActivityModeHandler,
     _PendingPrompt,
     _PendingResumeChoices,
     _PromptInput,
-    build_application,
-    make_config,
-    run_polling,
 )
 from telegram_acp_bot.telegram.sender import Sender
+from tests.support import EchoAgentService
 
 pytestmark = pytest.mark.asyncio
 
@@ -326,10 +326,6 @@ class LiveActivityService:
         del key
         return False
 
-    async def reset(self, *, key: ConversationKey) -> bool:
-        del key
-        return False
-
     def get_permission_policy(self, *, key: ConversationKey):
         del key
 
@@ -381,10 +377,6 @@ class PromptContextService:
         return False
 
     async def clear(self, *, key: ConversationKey) -> bool:
-        del key
-        return False
-
-    async def reset(self, *, key: ConversationKey) -> bool:
         del key
         return False
 
@@ -445,10 +437,6 @@ class ResumeService:
     def get_workspace(self, *, key: ConversationKey):
         del key
 
-    def supports_session_loading(self, *, key: ConversationKey):
-        del key
-        return True
-
     async def cancel(self, *, key: ConversationKey) -> bool:
         del key
         return False
@@ -458,10 +446,6 @@ class ResumeService:
         return False
 
     async def clear(self, *, key: ConversationKey) -> bool:
-        del key
-        return False
-
-    async def reset(self, *, key: ConversationKey) -> bool:
         del key
         return False
 
@@ -493,10 +477,6 @@ class ImplicitSessionServiceBase:
         return False
 
     async def clear(self, *, key: ConversationKey) -> bool:
-        del key
-        return False
-
-    async def reset(self, *, key: ConversationKey) -> bool:
         del key
         return False
 
@@ -606,7 +586,7 @@ def compact_handler(bridge: TelegramBridge) -> _CompactActivityModeHandler:
 
 
 def make_compact_bridge() -> TelegramBridge:
-    config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".", compact_activity=True)
+    config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".", activity_mode="compact")
     return TelegramBridge(config=config, agent_service=EchoAgentService(SessionRegistry()))
 
 
@@ -690,7 +670,6 @@ __all__ = [
     "app_module",
     "asyncio",
     "base64",
-    "bot_module",
     "bridge_module",
     "build_application",
     "cast",

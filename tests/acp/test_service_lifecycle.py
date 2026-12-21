@@ -54,7 +54,6 @@ async def test_new_session_shuts_down_process_when_session_new_fails(tmp_path: P
 
     assert process.terminated
     assert connection.closed
-    assert service.supports_session_loading(key=ConversationKey(1)) is None
 
 
 async def test_load_session_shuts_down_process_when_session_load_fails(tmp_path: Path):
@@ -96,7 +95,6 @@ async def test_new_session_shuts_down_process_when_state_file_cannot_be_written(
 
     assert process.terminated
     assert connection.closed
-    assert service.supports_session_loading(key=ConversationKey(1)) is None
 
 
 async def test_new_session_shuts_down_process_when_cancelled_during_handshake(tmp_path: Path):

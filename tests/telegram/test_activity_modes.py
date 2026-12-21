@@ -2,19 +2,13 @@ from __future__ import annotations
 
 # ruff: noqa: F403, F405, I001
 
+from telegram_acp_bot.telegram.constants import TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
+from telegram_acp_bot.telegram.models import _VerboseActivityMessage
+from telegramify_markdown import utf16_len
+
 from tests.telegram.support import *
 
 SECOND_REPLY_MESSAGE_ID = 2
-
-
-async def test_make_config_compact_activity_defaults_to_false():
-    config = make_config(token="T", allowed_user_ids=[1], workspace=".")
-    assert config.compact_activity is False
-
-
-async def test_make_config_compact_activity_can_be_set():
-    config = make_config(token="T", allowed_user_ids=[1], workspace=".", compact_activity=True)
-    assert config.compact_activity is True
 
 
 async def test_compact_on_activity_event_sends_initial_status_message():
@@ -200,7 +194,7 @@ async def test_clear_compact_status_delete_failure_is_silent():
 async def test_compact_live_activity_full_flow():
     """Integration: compact mode sends one status, then edits it with the final answer."""
     service = LiveActivityService()
-    config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".", compact_activity=True)
+    config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".", activity_mode="compact")
     bridge = TelegramBridge(config=config, agent_service=cast(AgentService, service))
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
@@ -389,11 +383,11 @@ async def test_verbose_finalize_reply_handles_empty_text_and_empty_chunks(mocker
     bridge = make_verbose_bridge()
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(key=TEST_KEY))
+    handler = cast(activity_module._VerboseActivityModeHandler, bridge._activity_handler(key=TEST_KEY))
     handler._store_message(
         key=TEST_KEY,
         slot_key="activity:reply",
-        message=bot_module._VerboseActivityMessage(
+        message=_VerboseActivityMessage(
             activity_id="reply",
             kind="reply",
             title="",
@@ -407,7 +401,7 @@ async def test_verbose_finalize_reply_handles_empty_text_and_empty_chunks(mocker
     handler._store_message(
         key=TEST_KEY,
         slot_key="activity:reply",
-        message=bot_module._VerboseActivityMessage(
+        message=_VerboseActivityMessage(
             activity_id="reply",
             kind="reply",
             title="",
@@ -525,7 +519,7 @@ async def test_verbose_in_progress_long_preview_stays_single_message(mocker):
 
 async def test_verbose_in_progress_preview_helpers_handle_missing_preview(mocker):
     bridge = make_verbose_bridge()
-    handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(key=TEST_KEY))
+    handler = cast(activity_module._VerboseActivityModeHandler, bridge._activity_handler(key=TEST_KEY))
     bot = DummyBot()
 
     mocker.patch.object(Sender, "render_markdown_preview_chunk", return_value=None)
@@ -549,13 +543,13 @@ async def test_render_markdown_preview_chunk_handles_empty_and_fallback(mocker):
 
     assert short_preview == (short_text, None)
 
-    long_text = "a" * (bot_module.TELEGRAM_MAX_UTF16_MESSAGE_LENGTH + 50)
+    long_text = "a" * (TELEGRAM_MAX_UTF16_MESSAGE_LENGTH + 50)
     long_preview = Sender.render_markdown_preview_chunk(long_text)
 
     assert long_preview is not None
     assert long_preview[1] is None
     assert long_preview[0].endswith("...")
-    assert bot_module.utf16_len(long_preview[0]) <= bot_module.TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
+    assert utf16_len(long_preview[0]) <= TELEGRAM_MAX_UTF16_MESSAGE_LENGTH
 
     mocker.patch.object(Sender, "render_markdown_chunks", return_value=[])
     assert Sender.render_markdown_preview_chunk("ignored") is None
@@ -576,7 +570,7 @@ async def test_verbose_completed_event_without_active_message_sends_and_clears()
 
 async def test_verbose_internal_helpers_cover_remaining_branches(mocker):
     bridge = make_verbose_bridge()
-    handler = cast(bot_module._VerboseActivityModeHandler, bridge._activity_handler(key=TEST_KEY))
+    handler = cast(activity_module._VerboseActivityModeHandler, bridge._activity_handler(key=TEST_KEY))
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
 
@@ -595,7 +589,7 @@ async def test_verbose_internal_helpers_cover_remaining_branches(mocker):
     handler._store_message(
         key=TEST_KEY,
         slot_key="activity:reply",
-        message=bot_module._VerboseActivityMessage(
+        message=_VerboseActivityMessage(
             activity_id="reply",
             kind="reply",
             title="",
@@ -614,7 +608,7 @@ async def test_verbose_internal_helpers_cover_remaining_branches(mocker):
     handler._store_message(
         key=TEST_KEY,
         slot_key="activity:reply",
-        message=bot_module._VerboseActivityMessage(
+        message=_VerboseActivityMessage(
             activity_id="reply",
             kind="reply",
             title="",
@@ -654,7 +648,7 @@ async def test_compact_stale_status_cleared_when_reply_is_none():
                 )
             raise AgentOutputLimitExceededError(ACP_STDIO_LIMIT_ERROR)
 
-    config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".", compact_activity=True)
+    config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".", activity_mode="compact")
     bridge = TelegramBridge(config=config, agent_service=cast(AgentService, LimitErrorCompactService()))
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
@@ -739,7 +733,7 @@ async def test_compact_live_activity_full_flow_multi_activity():
                     )
             return AgentReply(text="Done!")
 
-    config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".", compact_activity=True)
+    config = make_config(token="TOKEN", allowed_user_ids=[], workspace=".", activity_mode="compact")
     service = MultiActivityService()
     bridge = TelegramBridge(config=config, agent_service=cast(AgentService, service))
     bot = DummyBot()

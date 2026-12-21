@@ -28,7 +28,6 @@ class _LiveSession:
     connection: ClientSideConnection
     client: _AcpClient
     output_reader: BoundedLineReader | None = None
-    supports_load_session: bool = False
     supports_session_list: bool = False
     permission_mode: PermissionMode = "deny"
     next_prompt_auto_approve: bool = False

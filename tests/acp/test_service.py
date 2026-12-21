@@ -186,7 +186,7 @@ async def test_new_session_and_prompt(tmp_path: Path):
     assert connection.prompt_calls == ["real-session"]
 
 
-async def test_load_session_and_supports_session_loading(tmp_path: Path):
+async def test_load_session(tmp_path: Path):
     process = FakeProcess()
     connection = FakeConnection(session_id="real-session", supports_load_session=True)
 
@@ -211,7 +211,6 @@ async def test_load_session_and_supports_session_loading(tmp_path: Path):
     assert connection.cwd == str(tmp_path.resolve())
     assert connection.load_session_mcp_servers == []
     assert service.get_workspace(key=ConversationKey(2)) == tmp_path.resolve()
-    assert service.supports_session_loading(key=ConversationKey(2)) is True
 
 
 async def test_service_passes_configured_mcp_servers_to_new_and_load_session(tmp_path: Path):
@@ -285,20 +284,6 @@ async def test_drop_channel_session_mapping_ignores_unknown_session(tmp_path: Pa
 
     assert load_session_chat_map(state_file) == {"known": 11}
     assert load_last_session_id(state_file) == "known"
-
-
-async def test_set_last_channel_session_updates_state_file(tmp_path: Path):
-    state_file = tmp_path / "channel-state.json"
-    service = AcpAgentService(SessionRegistry(), program="agent", args=[], channel_state_file=state_file)
-
-    await service._set_last_channel_session(session_id="latest")
-
-    assert load_last_session_id(state_file) == "latest"
-
-
-async def test_set_last_channel_session_without_state_file_is_noop():
-    service = AcpAgentService(SessionRegistry(), program="agent", args=[])
-    await service._set_last_channel_session(session_id="ignored")
 
 
 async def test_set_prompt_message_context_updates_state_file(tmp_path: Path):
@@ -465,7 +450,6 @@ async def test_list_resumable_sessions_returns_none_when_not_supported(tmp_path:
         connector=fake_connect,
     )
     assert await service.list_resumable_sessions(key=ConversationKey(1), workspace=tmp_path) is None
-    assert service.supports_session_loading(key=ConversationKey(1)) is None
 
 
 async def test_list_resumable_sessions_live_without_list_support_returns_none(tmp_path: Path):
@@ -839,12 +823,10 @@ async def test_cancel_and_stop_lifecycle(tmp_path: Path):
     assert await service.cancel(key=ConversationKey(7))
     assert connection.prompt_calls[-1] == "cancel:s1"
     assert await service.clear(key=ConversationKey(7))
-    assert await service.reset(key=ConversationKey(7))
     assert await service.stop(key=ConversationKey(7))
     assert not await service.stop(key=ConversationKey(7))
     assert not await service.cancel(key=ConversationKey(7))
     assert not await service.clear(key=ConversationKey(7))
-    assert not await service.reset(key=ConversationKey(7))
 
 
 async def test_permission_policy_session_and_next_prompt(tmp_path: Path):

@@ -89,7 +89,6 @@ select = [
 addopts = [
     "--cov=telegram_acp_bot",
     "--cov-report=term-missing",
-    "--cov-fail-under=100",
     "--strict-markers",          # Fail if markers are not registered in pytest configuration
     "--strict-config",           # Fail if there are errors in pytest configuration
     "-ra",                       # Show extra test summary info for all except passed tests

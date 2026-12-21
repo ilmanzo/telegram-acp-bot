@@ -1,7 +1,7 @@
 """CLI sub-command to register Telegram slash commands via the Bot API.
 
 Uses `setMyCommands` (or `deleteMyCommands` when `--delete` is given) to keep
-the bot's registered commands in sync with {py:data}`telegram_acp_bot.telegram.bot.BOT_COMMANDS`.
+the bot's registered commands in sync with {py:data}`telegram_acp_bot.telegram.constants.BOT_COMMANDS`.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from telegram import (
 )
 from telegram.error import TelegramError
 
-from telegram_acp_bot.telegram.bot import BOT_COMMANDS
+from telegram_acp_bot.telegram.constants import BOT_COMMANDS
 
 _SCOPE_CLASSES = {
     "default": BotCommandScopeDefault,

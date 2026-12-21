@@ -8,7 +8,8 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from telegram import Update
+from telegram import Bot, Update
+from telegram.ext import Application
 
 from telegram_acp_bot.acp.models import (
     AgentActivityBlock,
@@ -29,11 +30,10 @@ from telegram_acp_bot.scheduled_tasks import (
 from telegram_acp_bot.scheduled_tasks.models import ScheduledTaskMode
 from telegram_acp_bot.scheduled_tasks.store import RecoveryResult, default_scheduled_tasks_db_path, format_utc_timestamp
 from telegram_acp_bot.telegram import app as app_module
-from telegram_acp_bot.telegram import bot as bot_module
 from telegram_acp_bot.telegram.app import build_application
-from telegram_acp_bot.telegram.bot import AgentService, Application
 from telegram_acp_bot.telegram.bridge import TelegramBridge
 from telegram_acp_bot.telegram.config import make_config
+from telegram_acp_bot.telegram.models import AgentService
 from telegram_acp_bot.telegram.sender import Sender
 from tests.telegram.support import TEST_CHAT_ID, TEST_KEY, DummyBot, make_context, make_update
 from tests.telegram.support import DummyMessage as DummyBotMessage
@@ -914,8 +914,8 @@ async def test_send_image_and_file_to_chat_without_reply_target():
     image = ImagePayload(data_base64=base64.b64encode(b"img").decode("ascii"), mime_type="image/jpeg")
     file_payload = FilePayload(name="note.txt", data_base64=base64.b64encode(b"payload").decode("ascii"))
 
-    await Sender.send_image(Sender.chat(cast("bot_module.Bot", bot), TEST_KEY, reply_to_message_id=None), image)
-    await Sender.send_file(Sender.chat(cast("bot_module.Bot", bot), TEST_KEY, reply_to_message_id=None), file_payload)
+    await Sender.send_image(Sender.chat(cast("Bot", bot), TEST_KEY, reply_to_message_id=None), image)
+    await Sender.send_file(Sender.chat(cast("Bot", bot), TEST_KEY, reply_to_message_id=None), file_payload)
 
     assert "reply_to_message_id" not in bot.sent_photos[-1]
     assert "reply_to_message_id" not in bot.sent_documents[-1]
@@ -925,7 +925,7 @@ async def test_send_file_to_chat_uses_empty_payload_when_no_content():
     bot = DummyBot()
     file_payload = FilePayload(name="empty.bin")
 
-    await Sender.send_file(Sender.chat(cast(bot_module.Bot, bot), TEST_KEY, reply_to_message_id=None), file_payload)
+    await Sender.send_file(Sender.chat(cast(Bot, bot), TEST_KEY, reply_to_message_id=None), file_payload)
 
     assert bot.sent_documents[-1]["chat_id"] == TEST_CHAT_ID
 
@@ -933,9 +933,7 @@ async def test_send_file_to_chat_uses_empty_payload_when_no_content():
 async def test_chat_target_text_handles_reply_target_with_entities():
     bot = DummyBot()
 
-    await Sender.chat(cast(bot_module.Bot, bot), TEST_KEY, reply_to_message_id=ANCHOR_MESSAGE_ID).text(
-        "hello", entities=[]
-    )
+    await Sender.chat(cast(Bot, bot), TEST_KEY, reply_to_message_id=ANCHOR_MESSAGE_ID).text("hello", entities=[])
 
     assert bot.sent_messages[-1]["reply_to_message_id"] == ANCHOR_MESSAGE_ID
     assert bot.sent_messages[-1]["entities"] == []

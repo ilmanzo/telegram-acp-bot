@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from telegram_acp_bot.acp.echo_service import EchoAgentService
 from telegram_acp_bot.core.conversation import ConversationKey
 from telegram_acp_bot.core.session_registry import SessionRegistry
+from tests.support import EchoAgentService
 
 pytestmark = pytest.mark.asyncio
 
@@ -38,13 +38,12 @@ async def test_get_workspace(tmp_path: Path) -> None:
     assert service.get_workspace(key=ConversationKey(1)) == workspace
 
 
-async def test_echo_service_supports_session_loading_and_loads_session(tmp_path: Path) -> None:
+async def test_echo_service_loads_session(tmp_path: Path) -> None:
     service = EchoAgentService(SessionRegistry())
     workspace = tmp_path / "echo-load"
 
     loaded_id = await service.load_session(key=ConversationKey(1), session_id="external-session", workspace=workspace)
     assert isinstance(loaded_id, str)
-    assert service.supports_session_loading(key=ConversationKey(1)) is True
     assert service.get_workspace(key=ConversationKey(1)) == workspace
 
 
@@ -116,15 +115,13 @@ async def test_normalize_workspace_allows_none() -> None:
     assert EchoAgentService._normalize_workspace(None) is None
 
 
-async def test_echo_service_clear_and_reset(tmp_path: Path) -> None:
+async def test_echo_service_clear(tmp_path: Path) -> None:
     service = EchoAgentService(SessionRegistry())
     assert await service.clear(key=ConversationKey(1)) is False
-    assert await service.reset(key=ConversationKey(1)) is False
 
     workspace = tmp_path / "echo-clear"
     await service.new_session(key=ConversationKey(1), workspace=workspace)
     assert await service.clear(key=ConversationKey(1)) is True
-    assert await service.reset(key=ConversationKey(1)) is True
     assert service.get_workspace(key=ConversationKey(1)) == workspace
 
 

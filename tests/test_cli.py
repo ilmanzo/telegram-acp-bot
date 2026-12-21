@@ -21,7 +21,7 @@ from telegram_acp_bot.scheduled_tasks import (
     DEFAULT_MAX_SCHEDULED_TASKS_PER_CHAT,
     ScheduledTaskStore,
 )
-from telegram_acp_bot.telegram.bot import RESTART_EXIT_CODE
+from telegram_acp_bot.telegram.constants import RESTART_EXIT_CODE
 
 CUSTOM_STDIO_LIMIT = 12_345
 CUSTOM_CONNECT_TIMEOUT = 42.5
@@ -342,17 +342,17 @@ def test_main_activity_mode_defaults_to_normal(mocker):
     assert mock_run_polling.call_args is not None
     config = mock_run_polling.call_args.args[0]
     assert config.activity_mode == "normal"
-    assert config.compact_activity is False
+    assert config.activity_mode == "normal"
     assert config.schedule_languages == ("en", "es")
 
 
 def test_main_compact_activity_mode_sets_flag(mocker):
-    """--activity-mode compact sets compact_activity=True on the config."""
+    """--activity-mode compact sets activity_mode=compact on the config."""
     mock_run_polling = mocker.patch("telegram_acp_bot.run_polling", return_value=0)
     assert main(["--telegram-token", "TOKEN", "--agent-command", "agent", "--activity-mode", "compact"]) == 0
     assert mock_run_polling.call_args is not None
     config = mock_run_polling.call_args.args[0]
-    assert config.compact_activity is True
+    assert config.activity_mode == "compact"
 
 
 def test_main_activity_mode_env_var_compact(mocker, monkeypatch):
@@ -362,7 +362,7 @@ def test_main_activity_mode_env_var_compact(mocker, monkeypatch):
     assert main(["--telegram-token", "TOKEN", "--agent-command", "agent"]) == 0
     assert mock_run_polling.call_args is not None
     config = mock_run_polling.call_args.args[0]
-    assert config.compact_activity is True
+    assert config.activity_mode == "compact"
 
 
 def test_main_verbose_activity_mode_sets_flag(mocker):
@@ -448,7 +448,7 @@ def test_main_config_file_activity_mode(mocker, monkeypatch, tmp_path):
     )
     assert main(["--config", str(config_path)]) == 0
     config = mock_run_polling.call_args.args[0]
-    assert config.compact_activity is True
+    assert config.activity_mode == "compact"
 
 
 def test_main_schedule_languages_from_env(mocker, monkeypatch):

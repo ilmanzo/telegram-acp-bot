@@ -38,7 +38,10 @@ from telegram_acp_bot.scheduled_tasks import (
     ScheduledTaskStore,
     default_scheduled_tasks_db_path,
 )
-from telegram_acp_bot.telegram.bot import RESTART_EXIT_CODE, BotConfig, TelegramBridge, make_config, run_polling
+from telegram_acp_bot.telegram.app import run_polling
+from telegram_acp_bot.telegram.bridge import TelegramBridge
+from telegram_acp_bot.telegram.config import BotConfig, make_config
+from telegram_acp_bot.telegram.constants import RESTART_EXIT_CODE
 
 ALLOWED_USER_IDS_ENV = "TELEGRAM_ALLOWED_USER_IDS"
 ALLOWED_USERNAMES_ENV = "TELEGRAM_ALLOWED_USERNAMES"

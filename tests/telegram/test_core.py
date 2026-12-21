@@ -163,7 +163,7 @@ async def test_start_allows_user_by_username_allowlist():
 
 async def test_activity_mode_base_handler_defaults():
     bridge = make_bridge()
-    handler = bot_module._ActivityModeHandler(bridge)
+    handler = activity_module._ActivityModeHandler(bridge)
 
     await handler.on_permission_request(
         request=PermissionRequest(
@@ -191,7 +191,7 @@ async def test_normal_activity_handler_skips_reply_and_duplicate_stream_updates(
     bridge = make_bridge()
     bot = DummyBot()
     bridge._app = cast(Application, SimpleNamespace(bot=bot))
-    handler = bot_module._NormalActivityModeHandler(bridge)
+    handler = activity_module._NormalActivityModeHandler(bridge)
 
     await handler.on_activity_event(
         key=TEST_KEY,
