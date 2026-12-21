@@ -336,11 +336,7 @@ class AcpAgentService:
                     response = await live.client.finish_capture(live.acp_session_id)
                     response = self._resolve_file_uri_resources(response=response, workspace=live.workspace)
                     logger.debug("Reply from ACP: %s", log_text_preview(response.text))
-                    return AgentReply(
-                        text=response.text,
-                        images=response.images,
-                        files=response.files,
-                    )
+                    return response
                 finally:
                     live.active_prompt_auto_approve = False
 

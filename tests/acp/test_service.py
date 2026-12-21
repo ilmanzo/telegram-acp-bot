@@ -777,6 +777,43 @@ async def test_prompt_resolves_percent_encoded_file_uri(tmp_path: Path):
     assert reply.images[0].mime_type == "image/png"
 
 
+async def test_prompt_preserves_activity_blocks(tmp_path: Path):
+    process = FakeProcess()
+    connection = FakeConnection(session_id="activity")
+    block = AgentActivityBlock(kind="read", title="Read file", status="completed", text="x")
+
+    async def fake_spawn(program: str, *args: str, **kwargs):
+        del program, args, kwargs
+        return process
+
+    def fake_connect(client, input_stream, output_stream):
+        del input_stream, output_stream
+        connection.client = client
+        return connection
+
+    service = AcpAgentService(
+        SessionRegistry(),
+        program="agent",
+        args=[],
+        spawner=fake_spawn,
+        connector=fake_connect,
+    )
+    key = ConversationKey(1)
+    await service.new_session(key=key, workspace=tmp_path)
+    live = service._live_by_key[key]
+
+    async def fake_finish_capture(session_id: str) -> AgentReply:
+        del session_id
+        return AgentReply(text="answer", activity_blocks=(block,))
+
+    live.client.finish_capture = fake_finish_capture  # type: ignore[method-assign]
+    reply = await service.prompt(key=key, text="hi")
+
+    assert reply is not None
+    assert reply.text == "answer"
+    assert reply.activity_blocks == (block,)
+
+
 async def test_cancel_and_stop_lifecycle(tmp_path: Path):
     process = FakeProcess()
     connection = FakeConnection(session_id="s1")
